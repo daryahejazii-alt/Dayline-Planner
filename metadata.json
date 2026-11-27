@@ -1,0 +1,6 @@
+{
+  "name": "Dayline",
+  "description": "برنامه‌ریز هوشمند و یکپارچه روزانه، تقویم شمسی و میلادی، مدیریت پروژه، عادت‌ها، تایمر تمرکز و مدیریت مالی با قابلیت کار آفلاین (PWA)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,98 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --dl-bg: #F8FAFD;
+    --dl-surface: #FFFFFF;
+    --dl-surface-muted: #F2F5FA;
+    --dl-surface-subtle: #FAFBFD;
+    --dl-border: #E4EAF2;
+    --dl-border-soft: #ECEFF5;
+    --dl-border-input: #D8E0EB;
+    --dl-ink: #342A3D;
+    --dl-ink-muted: #64596E;
+    --dl-ink-subtle: #8D8298;
+    --dl-primary: #6F4D8C;
+    --dl-primary-hover: #5D3E78;
+    --dl-primary-soft: #E9DFF3;
+    --dl-primary-soft-ink: #4C2F66;
+    --dl-primary-text: #5D3E78;
+    --dl-blue-soft: #E8EEF8;
+    --dl-sage-soft: #E2EBE0;
+    --dl-peach-soft: #F2E1DA;
+    --dl-danger: #A94429;
+    --dl-success: #3D7A5A;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    --dl-bg: #121016;
+    --dl-surface: #1B1722;
+    --dl-surface-muted: #241F2E;
+    --dl-surface-subtle: #16131C;
+    --dl-border: #30293D;
+    --dl-border-soft: #272133;
+    --dl-border-input: #3B334B;
+    --dl-ink: #F2EDF7;
+    --dl-ink-muted: #B6ACC2;
+    --dl-ink-subtle: #9489A3;
+    --dl-primary: #7B549E;
+    --dl-primary-hover: #6D488E;
+    --dl-primary-soft: #2E233D;
+    --dl-primary-soft-ink: #DEC9F2;
+    --dl-primary-text: #C9B0E3;
+    --dl-blue-soft: #1E283A;
+    --dl-sage-soft: #1B2C24;
+    --dl-peach-soft: #33201C;
+    --dl-danger: #F09B85;
+    --dl-success: #79C29B;
+  }
+
+  html {
+    font-family: 'Inter', 'Vazirmatn', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background-color: var(--dl-bg);
+    color: var(--dl-ink);
+  }
+
+  body {
+    background-color: var(--dl-bg);
+    color: var(--dl-ink);
+    overflow-x: hidden;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    background-color: var(--dl-surface);
+    color: var(--dl-ink);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-mono-num {
+    font-family: 'IBM Plex Mono', 'Vazirmatn', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
