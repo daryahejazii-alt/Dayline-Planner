@@ -467,6 +467,19 @@ export function resolveBudgetCategoryColor(
   return FALLBACK_PIE_COLORS[hash % FALLBACK_PIE_COLORS.length];
 }
 
+export function toMinorUnits(amount: number, currency: CurrencyCode): number {
+  const decimals = CURRENCY_META[currency]?.decimals ?? 2;
+  const factor = 10 ** decimals;
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return Math.round(safe * factor);
+}
+
+export function fromMinorUnits(minorUnits: number, currency: CurrencyCode): number {
+  const decimals = CURRENCY_META[currency]?.decimals ?? 2;
+  const factor = 10 ** decimals;
+  return minorUnits / factor;
+}
+
 export function computeBudgetSummary(
   settings: MoneySettings,
   entries: MoneyEntry[],
@@ -490,21 +503,31 @@ export function computeBudgetSummary(
     return e.date >= periodStart && e.date <= periodEnd;
   });
 
-  const baseBudget = Math.max(0, Number(settings.monthlyBudget) || 0);
-  const totalIncome = filteredEntries
+  const currency = settings.currency;
+  const baseBudgetMinor = toMinorUnits(Math.max(0, Number(settings.monthlyBudget) || 0), currency);
+  const totalIncomeMinor = filteredEntries
     .filter((e) => e.kind === 'income')
-    .reduce((acc, e) => acc + e.amount, 0);
-  const totalFixed = filteredEntries
+    .reduce((acc, e) => acc + toMinorUnits(e.amount, currency), 0);
+  const totalFixedMinor = filteredEntries
     .filter((e) => e.kind === 'fixed')
-    .reduce((acc, e) => acc + e.amount, 0);
-  const totalVariable = filteredEntries
+    .reduce((acc, e) => acc + toMinorUnits(e.amount, currency), 0);
+  const totalVariableMinor = filteredEntries
     .filter((e) => e.kind === 'variable')
-    .reduce((acc, e) => acc + e.amount, 0);
+    .reduce((acc, e) => acc + toMinorUnits(e.amount, currency), 0);
 
-  const available = baseBudget + totalIncome;
-  const totalOut = totalFixed + totalVariable;
-  const remaining = available - totalOut;
-  const usedPct = available > 0 ? Math.round((totalOut / available) * 100) : totalOut > 0 ? 100 : 0;
+  const availableMinor = baseBudgetMinor + totalIncomeMinor;
+  const totalOutMinor = totalFixedMinor + totalVariableMinor;
+  const remainingMinor = availableMinor - totalOutMinor;
+
+  const baseBudget = fromMinorUnits(baseBudgetMinor, currency);
+  const totalIncome = fromMinorUnits(totalIncomeMinor, currency);
+  const totalFixed = fromMinorUnits(totalFixedMinor, currency);
+  const totalVariable = fromMinorUnits(totalVariableMinor, currency);
+  const available = fromMinorUnits(availableMinor, currency);
+  const totalOut = fromMinorUnits(totalOutMinor, currency);
+  const remaining = fromMinorUnits(remainingMinor, currency);
+
+  const usedPct = availableMinor > 0 ? Math.round((totalOutMinor / availableMinor) * 100) : totalOutMinor > 0 ? 100 : 0;
 
   const totalPool = Math.max(available, totalOut, 1);
   const fixedPct = Math.round((totalFixed / totalPool) * 100);
@@ -513,33 +536,36 @@ export function computeBudgetSummary(
 
   const safeDailySpend = Math.max(0, remaining) / remainingDays;
   const status: BudgetSummary['status'] =
-    remaining < 0 ? 'over' : available > 0 && remaining / available < 0.2 ? 'low' : 'healthy';
+    remainingMinor < 0 ? 'over' : availableMinor > 0 && remainingMinor / availableMinor < 0.2 ? 'low' : 'healthy';
 
   const categories = settings.categories.length > 0 ? settings.categories : DEFAULT_BUDGET_CATEGORIES;
-  const byCat = new Map<string, { name: string; color: string; amount: number }>();
+  const byCat = new Map<string, { name: string; color: string; amountMinor: number }>();
 
   for (const entry of filteredEntries) {
     if (entry.kind === 'income') continue;
     const catName = entry.category?.trim() || 'General';
     const key = catName.toLowerCase();
     const prev = byCat.get(key);
+    const minor = toMinorUnits(entry.amount, currency);
     if (prev) {
-      prev.amount += entry.amount;
+      prev.amountMinor += minor;
     } else {
       byCat.set(key, {
         name: catName,
         color: resolveBudgetCategoryColor(catName, categories),
-        amount: entry.amount,
+        amountMinor: minor,
       });
     }
   }
 
   const categoryBreakdown: BudgetCategoryBreakdownItem[] = Array.from(byCat.values())
-    .filter((item) => item.amount > 0)
-    .sort((a, b) => b.amount - a.amount)
+    .filter((item) => item.amountMinor > 0)
+    .sort((a, b) => b.amountMinor - a.amountMinor)
     .map((item) => ({
-      ...item,
-      percent: totalOut > 0 ? Math.round((item.amount / totalOut) * 100) : 0,
+      name: item.name,
+      color: item.color,
+      amount: fromMinorUnits(item.amountMinor, currency),
+      percent: totalOutMinor > 0 ? Math.round((item.amountMinor / totalOutMinor) * 100) : 0,
     }));
 
   return {

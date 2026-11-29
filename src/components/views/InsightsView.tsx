@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Award, Flame, Lightbulb, Timer } from 'lucide-react';
 import { useDayline } from '../../state/DaylineContext';
 import { addDaysIso, formatDateLabel, formatDigits, todayIso } from '../../core/calendar';
@@ -13,6 +13,12 @@ export const InsightsView: React.FC<{ embedded?: boolean }> = ({ embedded = fals
   const [wins, setWins] = useState(existingWeekly?.wins ?? '');
   const [blockers, setBlockers] = useState(existingWeekly?.blockers ?? '');
   const [energy, setEnergy] = useState(existingWeekly?.energyLevel ?? 4);
+
+  useEffect(() => {
+    setWins(existingWeekly?.wins ?? '');
+    setBlockers(existingWeekly?.blockers ?? '');
+    setEnergy(existingWeekly?.energyLevel ?? 4);
+  }, [existingWeekly?.id, existingWeekly?.updatedAt]);
 
   const heatmapDays = useMemo(() => {
     if (!store) return [];

@@ -27,7 +27,18 @@ import {
   buildAccentPalette,
   DEFAULT_BUDGET_CATEGORIES,
 } from './planner';
-import { mergeTaskVersions, computeDataChecksum } from './syncEngine';
+import {
+  mergeTaskVersions,
+  mergeEntityRecord,
+  computeDataChecksum,
+  computeSha256Checksum,
+  verifyDataChecksum,
+  createHlcState,
+  tickHlcClock,
+  recvHlcClock,
+  compareHlc,
+} from './syncEngine';
+import { toMinorUnits, fromMinorUnits } from './planner';
 import { createInitialSeedStore } from '../data/seed';
 import type { MoneyEntry, MoneySettings, Plan, RecurrenceSeries, Subtask, Task } from '../schema/dayline';
 
@@ -178,7 +189,7 @@ test('Planner progress excludes wont_do from successes and detects time conflict
   assert.equal(conflicts[0].overlapMinutes, 30);
 });
 
-test('Sync conflict resolution preserves status vs text edits and generates deterministic checksum', () => {
+test('Sync conflict resolution preserves status vs text edits and verifies SHA-256 + FNV-1a checksums', async () => {
   const local: Task = {
     id: 'task-99',
     title: 'ویرایش محلی عنوان',
@@ -222,6 +233,39 @@ test('Sync conflict resolution preserves status vs text edits and generates dete
   const c1 = computeDataChecksum({ a: 1, b: 'test' });
   const c2 = computeDataChecksum({ a: 1, b: 'test' });
   assert.equal(c1, c2);
+  assert.equal(await verifyDataChecksum({ a: 1, b: 'test' }, c1), true);
+
+  const sha = await computeSha256Checksum({ a: 1, b: 'test' });
+  assert.ok(sha.startsWith('sha256-'));
+  assert.equal(await verifyDataChecksum({ a: 1, b: 'test' }, sha), true);
+  assert.equal(await verifyDataChecksum({ a: 2, b: 'test' }, sha), false);
+});
+
+test('Monotonic HLC clock never regresses even on backward wall clock', () => {
+  let state = createHlcState('dev-a', 1_700_000_000_000);
+  const t1 = tickHlcClock(state, 1_700_000_000_000);
+  state = t1.nextState;
+  // Wall clock jumps backward by 5 seconds
+  const t2 = tickHlcClock(state, 1_699_999_995_000);
+  state = t2.nextState;
+  assert.ok(compareHlc(t2.hlc, t1.hlc) > 0);
+
+  // Remote clock is ahead by 10 seconds
+  const remoteFuture = '001700000010000:0003-dev-b';
+  const t3 = recvHlcClock(state, remoteFuture, 1_699_999_995_000);
+  assert.ok(compareHlc(t3.hlc, remoteFuture) > 0);
+
+  const entityMerge = mergeEntityRecord(
+    'projects',
+    { id: 'p1', title: 'Alpha', version: 1, updatedAt: '2026-11-27T10:00:00Z', deletedAt: null },
+    { id: 'p1', title: 'Beta', version: 1, updatedAt: '2026-11-27T09:00:00Z', deletedAt: null },
+    '2026-11-27T10:05:00Z',
+    ['title'],
+    t3.hlc,
+    t1.hlc
+  );
+  assert.equal(entityMerge.merged.title, 'Alpha');
+  assert.equal(entityMerge.conflicts.length, 1);
 });
 
 test('Bilingual EN default and FA calendar formatting & coach insights', () => {
@@ -247,7 +291,25 @@ test('Bilingual EN default and FA calendar formatting & coach insights', () => {
   assert.equal(/[\u0600-\u06FF]/.test(faCoach[0].title), true);
 });
 
-test('Multi-currency budget summary, category color pie breakdown, and formatting', () => {
+test('Multi-currency budget summary, integer minor-unit precision, and formatting', () => {
+  assert.equal(toMinorUnits(0.1, 'USD') + toMinorUnits(0.2, 'USD'), 30);
+  assert.equal(fromMinorUnits(30, 'USD'), 0.3);
+
+  const usdSettings: MoneySettings = {
+    currency: 'USD',
+    monthlyBudget: 1,
+    budgetStart: '2026-11-01',
+    budgetEnd: '2026-11-30',
+    categories: DEFAULT_BUDGET_CATEGORIES,
+  };
+  const floatEntries: MoneyEntry[] = [
+    { id: 'f1', kind: 'variable', title: 'Coffee', amount: 0.1, category: 'Food & Dining', date: '2026-11-05', recurringMonthly: false, version: 1, updatedAt: '2026-11-05T00:00:00Z', deletedAt: null },
+    { id: 'f2', kind: 'variable', title: 'Snack', amount: 0.2, category: 'Food & Dining', date: '2026-11-06', recurringMonthly: false, version: 1, updatedAt: '2026-11-06T00:00:00Z', deletedAt: null },
+  ];
+  const floatSummary = computeBudgetSummary(usdSettings, floatEntries, '2026-11-10');
+  assert.equal(floatSummary.totalOut, 0.3);
+  assert.equal(floatSummary.remaining, 0.7);
+
   const settings: MoneySettings = {
     currency: 'TOMAN',
     monthlyBudget: 10_000_000,

@@ -43,8 +43,20 @@ export const QuickAddModal: React.FC = () => {
         ? quickAddDefaults.scheduledDate
         : todayIso()
     );
-    setStartTime(quickAddDefaults?.startTime ?? '');
-    setEndTime(quickAddDefaults?.endTime ?? '');
+    const nextStart = quickAddDefaults?.startTime ?? '';
+    const nextEnd = quickAddDefaults?.endTime ?? '';
+    setStartTime(nextStart);
+    setEndTime(nextEnd);
+    if (typeof quickAddDefaults?.estimatedMinutes === 'number' && quickAddDefaults.estimatedMinutes >= 5) {
+      setEstimatedMinutes(quickAddDefaults.estimatedMinutes);
+    } else if (nextStart && nextEnd) {
+      const [sh, sm] = nextStart.split(':').map(Number);
+      const [eh, em] = nextEnd.split(':').map(Number);
+      const diff = (eh * 60 + em) - (sh * 60 + sm);
+      setEstimatedMinutes(diff >= 5 ? diff : 30);
+    } else {
+      setEstimatedMinutes(30);
+    }
     setPlanId(quickAddDefaults?.planId ?? null);
     setError('');
   }, [quickAddOpen, quickAddDefaults]);
@@ -100,6 +112,7 @@ export const QuickAddModal: React.FC = () => {
     setTitle('');
     setStartTime('');
     setEndTime('');
+    setEstimatedMinutes(30);
     setPlanId(null);
     setError('');
     setRepeatType('none');
@@ -583,19 +596,27 @@ export const TaskDetailDrawer: React.FC = () => {
 };
 
 export const GlobalSearchModal: React.FC = () => {
-  const { store, searchOpen, setSearchOpen, setActiveTab } = useDayline();
+  const { store, searchOpen, setSearchOpen, setSelectedTaskId, setActiveTab } = useDayline();
   const [query, setQuery] = useState('');
 
   const matches = useMemo(() => {
-    if (!store || !query.trim()) return [];
+    if (!store || !query.trim()) return { tasks: [] as Task[], plans: [] as Array<{ id: string; title: string }>, projects: [] as Array<{ id: string; title: string }> };
     const q = query.trim().toLowerCase();
-    return store.tasks
+    const tasks = store.tasks
       .filter((t) => !t.deletedAt && (t.title.toLowerCase().includes(q) || t.notes.toLowerCase().includes(q)))
       .slice(0, 12);
+    const plans = store.plans
+      .filter((p) => !p.deletedAt && p.title.toLowerCase().includes(q))
+      .slice(0, 4);
+    const projects = store.projects
+      .filter((p) => !p.deletedAt && p.title.toLowerCase().includes(q))
+      .slice(0, 4);
+    return { tasks, plans, projects };
   }, [store, query]);
 
   if (!searchOpen || !store) return null;
   const t = getTranslations(store.preferences.language).modals;
+  const totalResults = matches.tasks.length + matches.plans.length + matches.projects.length;
 
   return (
     <div
@@ -628,14 +649,48 @@ export const GlobalSearchModal: React.FC = () => {
         <div className="mt-3 max-h-80 overflow-y-auto space-y-2">
           {!query.trim() ? (
             <p className="py-6 text-center text-xs text-[#64596E] dark:text-[#B6ACC2]">{t.searchPrompt}</p>
-          ) : matches.length === 0 ? (
+          ) : totalResults === 0 ? (
             <p className="py-6 text-center text-xs text-[#64596E] dark:text-[#B6ACC2]">{t.searchNoResults}</p>
           ) : (
-            matches.map((task: Task) => (
-              <div key={task.id} onClick={() => { setSearchOpen(false); setActiveTab('today'); }}>
-                <TaskRow task={task} compact />
-              </div>
-            ))
+            <>
+              {matches.tasks.map((task: Task) => (
+                <div
+                  key={task.id}
+                  onClick={() => {
+                    setSearchOpen(false);
+                    setSelectedTaskId(task.id);
+                  }}
+                >
+                  <TaskRow task={task} compact />
+                </div>
+              ))}
+              {matches.plans.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setSearchOpen(false);
+                    setActiveTab('plan');
+                  }}
+                  className="w-full text-start rounded-xl border border-[#ECEFF5] dark:border-[#272133] px-3 py-2 text-xs text-[#342A3D] dark:text-[#F2EDF7] hover:bg-[#F7F3FB] dark:hover:bg-[#241F2E]"
+                >
+                  {p.title}
+                </button>
+              ))}
+              {matches.projects.map((pr) => (
+                <button
+                  key={pr.id}
+                  type="button"
+                  onClick={() => {
+                    setSearchOpen(false);
+                    setActiveTab('plan');
+                  }}
+                  className="w-full text-start rounded-xl border border-[#ECEFF5] dark:border-[#272133] px-3 py-2 text-xs text-[#342A3D] dark:text-[#F2EDF7] hover:bg-[#F7F3FB] dark:hover:bg-[#241F2E]"
+                >
+                  {pr.title}
+                </button>
+              ))}
+            </>
           )}
         </div>
       </div>
@@ -644,7 +699,7 @@ export const GlobalSearchModal: React.FC = () => {
 };
 
 export const AIPlannerModal: React.FC = () => {
-  const { store, aiModalOpen, setAiModalOpen, addAIDraft, approveAIDraftItem, rejectAIDraftItem } = useDayline();
+  const { store, authUser, authToken, aiModalOpen, setAiModalOpen, addAIDraft, approveAIDraftItem, rejectAIDraftItem } = useDayline();
   const [mode, setMode] = useState<'gemini' | 'chatgpt_json'>('gemini');
   const [goalPrompt, setGoalPrompt] = useState('');
   const [jsonPaste, setJsonPaste] = useState('');
@@ -748,18 +803,24 @@ export const AIPlannerModal: React.FC = () => {
             });
             const resp = await fetch('/api/ai/transcribe', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'Dayline',
+                ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+              },
               body: JSON.stringify({
                 audioBase64: base64,
                 mimeType: blob.type || 'audio/webm',
-                language: micLang,
+                languageHint: micLang,
               }),
             });
             const data = await resp.json();
-            if (!resp.ok || !data.text) {
-              setError(data.error || t.aiMicError);
+            const transcriptText = data.transcript || data.text;
+            if (!resp.ok || !transcriptText) {
+              setError(resp.status === 401 ? t.aiSignInRequired : data.error || t.aiMicError);
             } else {
-              setGoalPrompt((prev) => (prev.trim() ? `${prev.trim()} ${data.text}` : data.text));
+              setGoalPrompt((prev) => (prev.trim() ? `${prev.trim()} ${transcriptText}` : transcriptText));
             }
           } catch {
             setError(t.aiMicError);
@@ -829,12 +890,21 @@ export const AIPlannerModal: React.FC = () => {
   };
 
   const handleGeneratePlan = async () => {
+    if (!authUser) {
+      setError(t.aiSignInRequired);
+      return;
+    }
     setBusy(true);
     setError('');
     try {
       const res = await fetch('/api/ai/plan', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Dayline',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
         body: JSON.stringify({
           todayIso: today,
           capacityMinutes: store.preferences.dailyCapacityMinutes,
@@ -857,7 +927,7 @@ export const AIPlannerModal: React.FC = () => {
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || t.aiDraftEmptyError);
+        setError(res.status === 401 ? t.aiSignInRequired : data.error || t.aiDraftEmptyError);
       } else {
         addAIDraft(data as AIDraft);
       }

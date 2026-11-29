@@ -1,0 +1,389 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'fs';
+import path from 'path';
+import { createDaylineApp, type WorkerEnv } from './app';
+import { createNodeSqliteD1Adapter } from './db/nodeSqliteAdapter';
+import { createInitialSeedStore } from '../src/data/seed';
+
+const SCHEMA_SQL = fs.readFileSync(path.resolve(process.cwd(), 'migrations', '0001_init.sql'), 'utf-8');
+
+function createTestEnv(legacyHubJson?: string) {
+  const { db, close } = createNodeSqliteD1Adapter(':memory:', SCHEMA_SQL);
+  const app = createDaylineApp();
+  const env = {
+    DB_LIKE: db,
+    LEGACY_HUB_STATE_JSON: legacyHubJson,
+    APP_ENV: 'test',
+    SOFT_DELETE_RETENTION_DAYS: '30',
+  } as unknown as WorkerEnv;
+  return { app, db, env, close };
+}
+
+async function reqJson(
+  app: ReturnType<typeof createDaylineApp>,
+  env: WorkerEnv,
+  urlPath: string,
+  opts: { method?: string; body?: unknown; token?: string; cookie?: string } = {}
+) {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'Dayline',
+  };
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
+  if (opts.cookie) headers['Cookie'] = opts.cookie;
+
+  const res = await app.fetch(
+    new Request(`http://localhost:3000${urlPath}`, {
+      method: opts.method ?? 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    }),
+    env
+  );
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, headers: res.headers, data };
+}
+
+test('Auth guards reject unauthenticated sync, backup, devices, and AI routes with 401', async () => {
+  const { app, env, close } = createTestEnv();
+  try {
+    const r1 = await reqJson(app, env, '/api/sync/pull?since=0');
+    assert.equal(r1.status, 401);
+
+    const r2 = await reqJson(app, env, '/api/sync/push', {
+      method: 'POST',
+      body: { deviceId: 'web-1', mutations: [] },
+    });
+    assert.equal(r2.status, 401);
+
+    const r3 = await reqJson(app, env, '/api/sync/snapshot');
+    assert.equal(r3.status, 401);
+
+    const r4 = await reqJson(app, env, '/api/backups');
+    assert.equal(r4.status, 401);
+
+    const r5 = await reqJson(app, env, '/api/auth/devices');
+    assert.equal(r5.status, 401);
+
+    const r6 = await reqJson(app, env, '/api/ai/plan', {
+      method: 'POST',
+      body: { todayIso: '2026-11-29', capacityMinutes: 360, tasks: [] },
+    });
+    assert.equal(r6.status, 401);
+
+    const r7 = await reqJson(app, env, '/api/ai/transcribe', {
+      method: 'POST',
+      body: { audioBase64: 'AAAAAAAAAAAA', mimeType: 'audio/webm' },
+    });
+    assert.equal(r7.status, 401);
+  } finally {
+    close();
+  }
+});
+
+test('Multi-user registration, login, session revocation, and strict per-user isolation', async () => {
+  const { app, env, close } = createTestEnv();
+  try {
+    // Register User A & User B
+    const regA = await reqJson(app, env, '/api/auth/register', {
+      method: 'POST',
+      body: { email: 'alice@dayline.test', password: 'Password123!', displayName: 'Alice', deviceId: 'dev-a1' },
+    });
+    assert.equal(regA.status, 201);
+    assert.ok(regA.data.token);
+    assert.ok((regA.headers.get('set-cookie') ?? '').includes('dayline_session='));
+
+    const regB = await reqJson(app, env, '/api/auth/register', {
+      method: 'POST',
+      body: { email: 'bob@dayline.test', password: 'Password123!', displayName: 'Bob', deviceId: 'dev-b1' },
+    });
+    assert.equal(regB.status, 201);
+    assert.ok(regB.data.token);
+
+    // User A pushes a task, a project, a habit, a money entry, and preferences
+    const nowIso = '2026-11-29T10:00:00Z';
+    const seed = createInitialSeedStore('dev-a1');
+    const aliceTask = { ...seed.tasks[0], id: 'alice-task-1', title: 'Alice Private Plan' };
+    const aliceProj = { ...seed.projects[0], id: 'alice-proj-1', title: 'Alice Secret Project' };
+    const aliceMoney = {
+      id: 'alice-mon-1',
+      kind: 'variable' as const,
+      title: 'Coffee',
+      amount: 12.5,
+      category: 'Food & Dining',
+      date: '2026-11-29',
+      recurringMonthly: false,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    };
+
+    const pushA = await reqJson(app, env, '/api/sync/push', {
+      method: 'POST',
+      token: regA.data.token,
+      body: {
+        deviceId: 'dev-a1',
+        mutations: [
+          {
+            clientMutationId: 'mut-a-1',
+            entity: 'tasks',
+            entityId: aliceTask.id,
+            op: 'upsert',
+            payload: aliceTask,
+            baseVersion: 0,
+            hlc: '001700000000001:0000-dev-a1',
+            status: 'local',
+            createdAt: nowIso,
+          },
+          {
+            clientMutationId: 'mut-a-2',
+            entity: 'projects',
+            entityId: aliceProj.id,
+            op: 'upsert',
+            payload: aliceProj,
+            baseVersion: 0,
+            hlc: '001700000000002:0000-dev-a1',
+            status: 'local',
+            createdAt: nowIso,
+          },
+          {
+            clientMutationId: 'mut-a-3',
+            entity: 'moneyEntries',
+            entityId: aliceMoney.id,
+            op: 'upsert',
+            payload: aliceMoney,
+            baseVersion: 0,
+            hlc: '001700000000003:0000-dev-a1',
+            status: 'local',
+            createdAt: nowIso,
+          },
+          {
+            clientMutationId: 'mut-a-4',
+            entity: 'preferences',
+            entityId: 'singleton',
+            op: 'upsert',
+            payload: { ...seed.preferences, displayName: 'Alice Space' },
+            baseVersion: 0,
+            hlc: '001700000000004:0000-dev-a1',
+            status: 'local',
+            createdAt: nowIso,
+          },
+        ],
+      },
+    });
+    assert.equal(pushA.status, 200);
+    assert.equal(pushA.data.seq, 4);
+    assert.equal(pushA.data.ackedIds.length, 4);
+
+    // User A second device pulls all 4 changes
+    const pullA = await reqJson(app, env, '/api/sync/pull?since=0', { token: regA.data.token });
+    assert.equal(pullA.status, 200);
+    assert.equal(pullA.data.changes.length, 4);
+
+    // User B sees ZERO of User A's records across pull & snapshot
+    const pullB = await reqJson(app, env, '/api/sync/pull?since=0', { token: regB.data.token });
+    assert.equal(pullB.status, 200);
+    assert.equal(pullB.data.changes.length, 0);
+
+    const snapB = await reqJson(app, env, '/api/sync/snapshot', { token: regB.data.token });
+    assert.equal(snapB.status, 200);
+    assert.equal(snapB.data.collections.tasks.length, 0);
+    assert.equal(snapB.data.collections.projects.length, 0);
+    assert.equal(snapB.data.collections.moneyEntries.length, 0);
+
+    // Logout revokes token immediately
+    const logoutA = await reqJson(app, env, '/api/auth/logout', { method: 'POST', token: regA.data.token });
+    assert.equal(logoutA.status, 200);
+    const afterLogout = await reqJson(app, env, '/api/sync/pull?since=0', { token: regA.data.token });
+    assert.equal(afterLogout.status, 401);
+
+    // Re-login with password works and sees full snapshot
+    const loginA = await reqJson(app, env, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'alice@dayline.test', password: 'Password123!', deviceId: 'dev-a2' },
+    });
+    assert.equal(loginA.status, 200);
+    const snapA = await reqJson(app, env, '/api/sync/snapshot', { token: loginA.data.token });
+    assert.equal(snapA.status, 200);
+    assert.equal(snapA.data.collections.tasks.length, 1);
+    assert.equal(snapA.data.collections.projects.length, 1);
+    assert.equal(snapA.data.collections.moneyEntries.length, 1);
+    assert.equal(snapA.data.singletons.preferences.displayName, 'Alice Space');
+  } finally {
+    close();
+  }
+});
+
+test('Idempotency, invalid payload non-ack, conflict recording, cursorExpired, and legacy claim', async () => {
+  const legacyHub = JSON.stringify({
+    seq: 5,
+    tasks: {
+      'leg-1': {
+        id: 'leg-1',
+        title: 'Legacy Server Task',
+        scheduledDate: '2026-11-29',
+        deadline: null,
+        planId: null,
+        startTime: null,
+        endTime: null,
+        estimatedMinutes: 30,
+        priority: 'medium',
+        isImportant: false,
+        isUrgent: false,
+        isMainThree: false,
+        projectId: null,
+        notes: '',
+        status: 'pending',
+        seriesId: null,
+        occurrenceDate: null,
+        reminderTime: null,
+        protected: false,
+        sortOrder: 100,
+        tagIds: [],
+        archivedAt: null,
+        version: 1,
+        updatedAt: '2026-11-28T00:00:00Z',
+        deletedAt: null,
+      },
+    },
+  });
+  const { app, db, env, close } = createTestEnv(legacyHub);
+  try {
+    const reg = await reqJson(app, env, '/api/auth/register', {
+      method: 'POST',
+      body: { email: 'carol@dayline.test', password: 'Password123!', displayName: 'Carol', deviceId: 'dev-c1' },
+    });
+    const token = reg.data.token as string;
+    const seed = createInitialSeedStore('dev-c1');
+
+    // Push valid + invalid mutation
+    const pushMixed = await reqJson(app, env, '/api/sync/push', {
+      method: 'POST',
+      token,
+      body: {
+        deviceId: 'dev-c1',
+        mutations: [
+          {
+            clientMutationId: 'mut-ok-1',
+            entity: 'tasks',
+            entityId: 'task-c1',
+            op: 'upsert',
+            payload: { ...seed.tasks[0], id: 'task-c1', title: 'Initial Title', version: 2 },
+            baseVersion: 0,
+            hlc: '001700000000010:0000-dev-c1',
+            status: 'local',
+            createdAt: '2026-11-29T10:00:00Z',
+          },
+          {
+            clientMutationId: 'mut-bad-1',
+            entity: 'tasks',
+            entityId: 'task-bad',
+            op: 'upsert',
+            payload: { id: 'task-bad', title: '' }, // invalid empty title
+            baseVersion: 0,
+            hlc: '001700000000011:0000-dev-c1',
+            status: 'local',
+            createdAt: '2026-11-29T10:00:01Z',
+          },
+        ],
+      },
+    });
+    assert.equal(pushMixed.status, 200);
+    assert.deepEqual(pushMixed.data.ackedIds, ['mut-ok-1']);
+    assert.equal(pushMixed.data.rejected.length, 1);
+    assert.equal(pushMixed.data.seq, 1);
+
+    // Replay same clientMutationId -> idempotent, seq stays 1
+    const replay = await reqJson(app, env, '/api/sync/push', {
+      method: 'POST',
+      token,
+      body: {
+        deviceId: 'dev-c1',
+        mutations: [
+          {
+            clientMutationId: 'mut-ok-1',
+            entity: 'tasks',
+            entityId: 'task-c1',
+            op: 'upsert',
+            payload: { ...seed.tasks[0], id: 'task-c1', title: 'Initial Title', version: 2 },
+            baseVersion: 0,
+            hlc: '001700000000010:0000-dev-c1',
+            status: 'local',
+            createdAt: '2026-11-29T10:00:00Z',
+          },
+        ],
+      },
+    });
+    assert.equal(replay.data.seq, 1);
+    assert.deepEqual(replay.data.ackedIds, ['mut-ok-1']);
+
+    // Stale baseVersion conflict creates SyncConflict + record_history
+    const conflictPush = await reqJson(app, env, '/api/sync/push', {
+      method: 'POST',
+      token,
+      body: {
+        deviceId: 'dev-c2',
+        mutations: [
+          {
+            clientMutationId: 'mut-conflict-1',
+            entity: 'tasks',
+            entityId: 'task-c1',
+            op: 'upsert',
+            payload: {
+              ...seed.tasks[0],
+              id: 'task-c1',
+              title: 'Edited on Device 2',
+              status: 'done',
+              version: 2,
+              updatedAt: '2026-11-29T10:05:00Z',
+            },
+            baseVersion: 1,
+            hlc: '001700000000020:0000-dev-c2',
+            status: 'local',
+            createdAt: '2026-11-29T10:05:00Z',
+          },
+        ],
+      },
+    });
+    assert.equal(conflictPush.status, 200);
+    assert.ok(conflictPush.data.conflicts.length >= 1);
+
+    // Resolve conflict
+    const conflictId = conflictPush.data.conflicts[0].id as string;
+    const resolveRes = await reqJson(app, env, `/api/sync/conflicts/${conflictId}/resolve`, {
+      method: 'POST',
+      token,
+      body: { choice: 'remote' },
+    });
+    assert.equal(resolveRes.status, 200);
+
+    // Claim legacy hub tasks idempotently
+    const claim1 = await reqJson(app, env, '/api/sync/claim-legacy', { method: 'POST', token });
+    assert.equal(claim1.status, 200);
+    assert.equal(claim1.data.importedTasks, 1);
+    const claim2 = await reqJson(app, env, '/api/sync/claim-legacy', { method: 'POST', token });
+    assert.equal(claim2.data.importedTasks, 0);
+
+    // Simulate compacted change history -> cursorExpired true
+    await db.prepare('UPDATE hub_cursors SET min_retained_seq = 10 WHERE user_id = ?').bind(reg.data.user.id).run();
+    const expiredPull = await reqJson(app, env, '/api/sync/pull?since=1', { token });
+    assert.equal(expiredPull.status, 200);
+    assert.equal(expiredPull.data.cursorExpired, true);
+
+    // Cloud backup metadata check
+    const bakCreate = await reqJson(app, env, '/api/backups', {
+      method: 'POST',
+      token,
+      body: { kind: 'manual', store: seed },
+    });
+    assert.equal(bakCreate.status, 201);
+    assert.ok(String(bakCreate.data.checksum).startsWith('sha256-'));
+
+    const bakList = await reqJson(app, env, '/api/backups', { token });
+    assert.equal(bakList.status, 200);
+    assert.equal(bakList.data.backups.length, 1);
+  } finally {
+    close();
+  }
+});

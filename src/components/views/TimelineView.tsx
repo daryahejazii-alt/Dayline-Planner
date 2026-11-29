@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Clock, Plus, Sparkles } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronLeft, ChevronRight, Clock, GripVertical, PenTool, Plus, Sparkles } from 'lucide-react';
 import { useDayline } from '../../state/DaylineContext';
 import { addDaysIso, formatDateLabel, formatDigits, formatDualDate, todayIso } from '../../core/calendar';
 import { buildHourlyTimeline, formatMinutesToHHMM } from '../../core/planner';
@@ -8,6 +8,49 @@ import type { Task } from '../../schema/dayline';
 
 const PX_PER_HOUR = 72;
 const PX_PER_MINUTE = PX_PER_HOUR / 60;
+const SNAP_MINUTES = 15;
+
+interface CreateDragState {
+  pointerId: number;
+  anchorMin: number;
+  currentMin: number;
+  startY: number;
+  hasDragged: boolean;
+}
+
+interface MoveDragState {
+  pointerId: number;
+  task: Task;
+  originalStartMin: number;
+  duration: number;
+  pointerOffsetMin: number;
+  previewStartMin: number;
+  startY: number;
+  hasMoved: boolean;
+}
+
+interface ResizeDragState {
+  pointerId: number;
+  task: Task;
+  startMin: number;
+  originalEndMin: number;
+  previewEndMin: number;
+  startY: number;
+  hasMoved: boolean;
+}
+
+interface TouchHoldState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  anchorMin: number;
+  timerId: number;
+}
+
+function snapMinutes(rawMin: number, minBound: number, maxBound: number): number {
+  const snapped = Math.round(rawMin / SNAP_MINUTES) * SNAP_MINUTES;
+  return Math.max(minBound, Math.min(maxBound, snapped));
+}
 
 export const TimelineView: React.FC = () => {
   const {
@@ -23,6 +66,16 @@ export const TimelineView: React.FC = () => {
     const d = new Date();
     return d.getHours() * 60 + d.getMinutes();
   });
+  const [drawMode, setDrawMode] = useState(false);
+
+  const [createDrag, setCreateDrag] = useState<CreateDragState | null>(null);
+  const [moveDrag, setMoveDrag] = useState<MoveDragState | null>(null);
+  const [resizeDrag, setResizeDrag] = useState<ResizeDragState | null>(null);
+  const [dropPreview, setDropPreview] = useState<{ min: number; duration: number } | null>(null);
+
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const touchHoldRef = useRef<TouchHoldState | null>(null);
+  const suppressClickRef = useRef<number>(0);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -34,6 +87,148 @@ export const TimelineView: React.FC = () => {
 
   const startHour = store?.preferences.workStartHour ?? 6;
   const endHour = Math.max(startHour + 1, store?.preferences.workEndHour ?? 23);
+  const totalHeight = (endHour - startHour) * PX_PER_HOUR;
+  const windowStartMin = startHour * 60;
+  const windowEndMin = endHour * 60;
+
+  const clientYToMinutes = useCallback(
+    (clientY: number): number => {
+      const el = canvasRef.current;
+      if (!el) return windowStartMin;
+      const rect = el.getBoundingClientRect();
+      const relY = Math.max(0, Math.min(totalHeight, clientY - rect.top));
+      return snapMinutes(windowStartMin + relY / PX_PER_MINUTE, windowStartMin, windowEndMin);
+    },
+    [totalHeight, windowStartMin, windowEndMin]
+  );
+
+  const cancelTouchHold = useCallback(() => {
+    if (touchHoldRef.current) {
+      window.clearTimeout(touchHoldRef.current.timerId);
+      touchHoldRef.current = null;
+    }
+  }, []);
+
+  // Active pointer tracking for draw-to-create, drag-to-move, and edge-resize
+  useEffect(() => {
+    if (!createDrag && !moveDrag && !resizeDrag) return;
+
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (createDrag && e.pointerId === createDrag.pointerId) {
+        const nextMin = clientYToMinutes(e.clientY);
+        const moved = createDrag.hasDragged || Math.abs(e.clientY - createDrag.startY) > 6;
+        setCreateDrag((prev) =>
+          prev && prev.pointerId === e.pointerId
+            ? { ...prev, currentMin: nextMin, hasDragged: moved }
+            : prev
+        );
+      } else if (moveDrag && e.pointerId === moveDrag.pointerId) {
+        const pointerMin = clientYToMinutes(e.clientY);
+        const maxStart = Math.max(windowStartMin, windowEndMin - moveDrag.duration);
+        const rawStart = pointerMin - moveDrag.pointerOffsetMin;
+        const nextStart = snapMinutes(rawStart, windowStartMin, maxStart);
+        const moved = moveDrag.hasMoved || Math.abs(e.clientY - moveDrag.startY) > 5;
+        setMoveDrag((prev) =>
+          prev && prev.pointerId === e.pointerId
+            ? { ...prev, previewStartMin: nextStart, hasMoved: moved }
+            : prev
+        );
+      } else if (resizeDrag && e.pointerId === resizeDrag.pointerId) {
+        const pointerMin = clientYToMinutes(e.clientY);
+        const minEnd = Math.min(windowEndMin, resizeDrag.startMin + SNAP_MINUTES);
+        const nextEnd = snapMinutes(pointerMin, minEnd, windowEndMin);
+        const moved = resizeDrag.hasMoved || Math.abs(e.clientY - resizeDrag.startY) > 4;
+        setResizeDrag((prev) =>
+          prev && prev.pointerId === e.pointerId
+            ? { ...prev, previewEndMin: nextEnd, hasMoved: moved }
+            : prev
+        );
+      }
+    };
+
+    const onPointerUpOrCancel = (e: PointerEvent) => {
+      const isCancel = e.type === 'pointercancel';
+
+      if (createDrag && e.pointerId === createDrag.pointerId) {
+        if (!isCancel) {
+          let boxStart: number;
+          let boxEnd: number;
+          if (createDrag.hasDragged && createDrag.currentMin !== createDrag.anchorMin) {
+            boxStart = Math.min(createDrag.anchorMin, createDrag.currentMin);
+            boxEnd = Math.max(createDrag.anchorMin, createDrag.currentMin);
+            if (boxEnd - boxStart < SNAP_MINUTES) {
+              boxEnd = Math.min(windowEndMin, boxStart + SNAP_MINUTES);
+            }
+          } else {
+            // Single click without drag -> open 60m slot at clicked 15m anchor
+            boxStart = Math.min(createDrag.anchorMin, windowEndMin - 30);
+            boxEnd = Math.min(windowEndMin, boxStart + 60);
+          }
+          openQuickAddWithDefaults({
+            scheduledDate: selectedDate,
+            startTime: formatMinutesToHHMM(boxStart),
+            endTime: formatMinutesToHHMM(boxEnd),
+            estimatedMinutes: Math.max(SNAP_MINUTES, boxEnd - boxStart),
+          });
+        }
+        setCreateDrag(null);
+      }
+
+      if (moveDrag && e.pointerId === moveDrag.pointerId) {
+        if (!isCancel && moveDrag.hasMoved) {
+          suppressClickRef.current = Date.now() + 250;
+          if (moveDrag.previewStartMin !== moveDrag.originalStartMin) {
+            const nextEnd = Math.min(24 * 60, moveDrag.previewStartMin + moveDrag.duration);
+            updateTask(moveDrag.task.id, {
+              scheduledDate: selectedDate,
+              startTime: formatMinutesToHHMM(moveDrag.previewStartMin),
+              endTime: formatMinutesToHHMM(nextEnd),
+            });
+          }
+        }
+        setMoveDrag(null);
+      }
+
+      if (resizeDrag && e.pointerId === resizeDrag.pointerId) {
+        if (!isCancel && resizeDrag.hasMoved) {
+          suppressClickRef.current = Date.now() + 250;
+          if (resizeDrag.previewEndMin !== resizeDrag.originalEndMin) {
+            const newDur = Math.max(SNAP_MINUTES, resizeDrag.previewEndMin - resizeDrag.startMin);
+            updateTask(resizeDrag.task.id, {
+              endTime: formatMinutesToHHMM(resizeDrag.previewEndMin),
+              estimatedMinutes: newDur,
+            });
+          }
+        }
+        setResizeDrag(null);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUpOrCancel);
+    window.addEventListener('pointercancel', onPointerUpOrCancel);
+    return () => {
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUpOrCancel);
+      window.removeEventListener('pointercancel', onPointerUpOrCancel);
+    };
+  }, [
+    createDrag,
+    moveDrag,
+    resizeDrag,
+    clientYToMinutes,
+    windowStartMin,
+    windowEndMin,
+    selectedDate,
+    openQuickAddWithDefaults,
+    updateTask,
+  ]);
+
+  useEffect(() => () => cancelTouchHold(), [cancelTouchHold]);
 
   const timeline = useMemo(() => {
     if (!store) return null;
@@ -50,9 +245,6 @@ export const TimelineView: React.FC = () => {
   const isToday = selectedDate === today;
 
   const hours = Array.from({ length: endHour - startHour + 1 }, (_, i) => startHour + i);
-  const totalHeight = (endHour - startHour) * PX_PER_HOUR;
-  const windowStartMin = startHour * 60;
-  const windowEndMin = endHour * 60;
   const dual = formatDualDate(selectedDate, prefs.primaryCalendar, digits, lang);
 
   const getBlockAccent = (task: Task): string => {
@@ -77,6 +269,125 @@ export const TimelineView: React.FC = () => {
     });
   };
 
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-block-interactive]')) return;
+
+    const anchorMin = clientYToMinutes(e.clientY);
+
+    if (e.pointerType === 'touch' && !drawMode) {
+      cancelTouchHold();
+      const pointerId = e.pointerId;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const timerId = window.setTimeout(() => {
+        touchHoldRef.current = null;
+        if (navigator.vibrate) navigator.vibrate(15);
+        setCreateDrag({
+          pointerId,
+          anchorMin,
+          currentMin: Math.min(windowEndMin, anchorMin + 30),
+          startY,
+          hasDragged: true,
+        });
+      }, 180);
+      touchHoldRef.current = { pointerId, startX, startY, anchorMin, timerId };
+      return;
+    }
+
+    setCreateDrag({
+      pointerId: e.pointerId,
+      anchorMin,
+      currentMin: anchorMin,
+      startY: e.clientY,
+      hasDragged: false,
+    });
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const hold = touchHoldRef.current;
+    if (hold && e.pointerId === hold.pointerId) {
+      if (Math.hypot(e.clientX - hold.startX, e.clientY - hold.startY) > 8) {
+        cancelTouchHold();
+      }
+    }
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const hold = touchHoldRef.current;
+    if (hold && e.pointerId === hold.pointerId) {
+      const moved = Math.hypot(e.clientX - hold.startX, e.clientY - hold.startY) > 8;
+      cancelTouchHold();
+      if (!moved) {
+        const boxStart = Math.min(hold.anchorMin, windowEndMin - 30);
+        const boxEnd = Math.min(windowEndMin, boxStart + 60);
+        openQuickAddWithDefaults({
+          scheduledDate: selectedDate,
+          startTime: formatMinutesToHHMM(boxStart),
+          endTime: formatMinutesToHHMM(boxEnd),
+          estimatedMinutes: Math.max(SNAP_MINUTES, boxEnd - boxStart),
+        });
+      }
+    }
+  };
+
+  const startBlockMove = (
+    e: React.PointerEvent,
+    task: Task,
+    blockStartMin: number,
+    blockDuration: number,
+    immediate: boolean
+  ) => {
+    if (e.button !== 0) return;
+    if (!immediate && e.pointerType === 'touch') return;
+    e.stopPropagation();
+    if (immediate) e.preventDefault();
+    const pointerMin = clientYToMinutes(e.clientY);
+    const offsetMin = Math.max(0, Math.min(blockDuration, pointerMin - blockStartMin));
+    setMoveDrag({
+      pointerId: e.pointerId,
+      task,
+      originalStartMin: blockStartMin,
+      duration: Math.max(SNAP_MINUTES, blockDuration),
+      pointerOffsetMin: offsetMin,
+      previewStartMin: blockStartMin,
+      startY: e.clientY,
+      hasMoved: immediate,
+    });
+  };
+
+  const startBlockResize = (
+    e: React.PointerEvent,
+    task: Task,
+    blockStartMin: number,
+    blockEndMin: number
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    setResizeDrag({
+      pointerId: e.pointerId,
+      task,
+      startMin: blockStartMin,
+      originalEndMin: blockEndMin,
+      previewEndMin: blockEndMin,
+      startY: e.clientY,
+      hasMoved: true,
+    });
+  };
+
+  // Live preview box bounds for hand-drawing
+  const createPreview = useMemo(() => {
+    if (!createDrag) return null;
+    if (!createDrag.hasDragged && createDrag.currentMin === createDrag.anchorMin) return null;
+    const rawStart = Math.min(createDrag.anchorMin, createDrag.currentMin);
+    const rawEnd = Math.max(createDrag.anchorMin, createDrag.currentMin);
+    const startMin = rawStart;
+    const endMin = Math.max(Math.min(windowEndMin, rawStart + SNAP_MINUTES), rawEnd);
+    return { startMin, endMin, duration: endMin - startMin };
+  }, [createDrag, windowEndMin]);
+
   return (
     <div className="space-y-4">
       {/* Header & Date Controls */}
@@ -99,7 +410,22 @@ export const TimelineView: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-1.5 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setDrawMode((v) => !v)}
+            aria-pressed={drawMode}
+            data-testid="timeline-draw-mode-toggle"
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 h-9 text-xs font-medium transition-colors ${
+              drawMode
+                ? 'border-[var(--dl-primary)] bg-[var(--dl-primary)] text-white shadow-sm'
+                : 'border-[#D8E0EB] dark:border-[#3B334B] bg-white dark:bg-[#16131C] text-[#342A3D] dark:text-[#F2EDF7] hover:bg-[#F2F5FA] dark:hover:bg-[#241F2E]'
+            }`}
+          >
+            <PenTool className="w-3.5 h-3.5" />
+            <span>{t.drawModeBtn}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setSelectedDate((d) => addDaysIso(d, -1))}
@@ -148,16 +474,25 @@ export const TimelineView: React.FC = () => {
               {timeline.untimedTasks.map((task) => (
                 <div
                   key={task.id}
-                  className="rounded-xl border border-[#ECEFF5] dark:border-[#2C2538] bg-[#FAFBFD] dark:bg-[#16131C] p-3 space-y-2"
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('text/dayline-task-id', task.id);
+                    e.dataTransfer.setData('text/dayline-task-dur', String(task.estimatedMinutes || 30));
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  className="rounded-xl border border-[#ECEFF5] dark:border-[#2C2538] bg-[#FAFBFD] dark:bg-[#16131C] p-3 space-y-2 cursor-grab active:cursor-grabbing hover:border-[#D4C7E3] dark:hover:border-[#4A3B5E] transition-colors"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedTaskId(task.id)}
-                      className="text-start text-xs font-semibold text-[#342A3D] dark:text-[#F2EDF7] hover:text-[var(--dl-primary-text)]"
-                    >
-                      {task.title}
-                    </button>
+                    <div className="flex items-start gap-1.5 min-w-0">
+                      <GripVertical className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#9B90A6] dark:text-[#7D728C]" aria-hidden="true" />
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTaskId(task.id)}
+                        className="text-start text-xs font-semibold text-[#342A3D] dark:text-[#F2EDF7] hover:text-[var(--dl-primary-text)]"
+                      >
+                        {task.title}
+                      </button>
+                    </div>
                     <span className="text-[11px] text-[#64596E] dark:text-[#B6ACC2] tabular-nums shrink-0">
                       {formatDigits(task.estimatedMinutes, digits)} {taskTr.minUnit}
                     </span>
@@ -191,6 +526,7 @@ export const TimelineView: React.FC = () => {
                 scheduledDate: selectedDate,
                 startTime: `${String(Math.min(endHour - 1, Math.max(startHour, new Date().getHours()))).padStart(2, '0')}:00`,
                 endTime: `${String(Math.min(endHour, Math.max(startHour + 1, new Date().getHours() + 1))).padStart(2, '0')}:00`,
+                estimatedMinutes: 60,
               })
             }
             className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-3.5 py-2.5 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)] transition-colors"
@@ -205,11 +541,9 @@ export const TimelineView: React.FC = () => {
           className="lg:col-span-8 rounded-2xl border border-[#E4EAF2] dark:border-[#30293D] bg-white dark:bg-[#1B1722] p-4 overflow-hidden"
           data-testid="hourly-timeline-grid"
         >
-          {timeline.blocks.length === 0 && (
-            <div className="mb-3 rounded-xl border border-dashed border-[#D8E0EB] dark:border-[#3B334B] bg-[#FAFBFD] dark:bg-[#16131C] px-3.5 py-2.5 text-xs text-[#64596E] dark:text-[#B6ACC2]">
-              {t.noBlocksMsg}
-            </div>
-          )}
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-[#D8E0EB] dark:border-[#3B334B] bg-[#FAFBFD] dark:bg-[#16131C] px-3.5 py-2 text-[11px] text-[#64596E] dark:text-[#B6ACC2]">
+            <span>{drawMode ? t.drawModeActiveHint : timeline.blocks.length === 0 ? t.noBlocksMsg : t.gestureHint}</span>
+          </div>
 
           <div className="relative flex" style={{ height: `${totalHeight + 24}px` }}>
             {/* Hour labels gutter */}
@@ -226,27 +560,72 @@ export const TimelineView: React.FC = () => {
             </div>
 
             {/* Hourly interactive canvas */}
-            <div className="flex-1 relative border-s border-[#ECEFF5] dark:border-[#2C2538]">
-              {/* Interactive Hour Rows */}
+            <div
+              ref={canvasRef}
+              data-testid="hourly-timeline-canvas"
+              onPointerDown={handleCanvasPointerDown}
+              onPointerMove={handleCanvasPointerMove}
+              onPointerUp={handleCanvasPointerUp}
+              onPointerCancel={cancelTouchHold}
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('text/dayline-task-id')) {
+                  e.preventDefault();
+                  const min = clientYToMinutes(e.clientY);
+                  const durStr = e.dataTransfer.getData('text/dayline-task-dur');
+                  const dur = Math.max(SNAP_MINUTES, Number(durStr) || 30);
+                  setDropPreview({ min: Math.min(windowEndMin - SNAP_MINUTES, min), duration: dur });
+                }
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setDropPreview(null);
+                }
+              }}
+              onDrop={(e) => {
+                const taskId = e.dataTransfer.getData('text/dayline-task-id');
+                setDropPreview(null);
+                if (!taskId) return;
+                e.preventDefault();
+                const task = store.tasks.find((item) => item.id === taskId && !item.deletedAt);
+                if (!task) return;
+                const dur = Math.max(SNAP_MINUTES, task.estimatedMinutes || 30);
+                const maxStart = Math.max(windowStartMin, windowEndMin - dur);
+                const startMin = Math.min(maxStart, clientYToMinutes(e.clientY));
+                const endMin = Math.min(24 * 60, startMin + dur);
+                updateTask(task.id, {
+                  scheduledDate: selectedDate,
+                  startTime: formatMinutesToHHMM(startMin),
+                  endTime: formatMinutesToHHMM(endMin),
+                });
+              }}
+              style={{ height: `${totalHeight}px` }}
+              className={`flex-1 relative border-s border-[#ECEFF5] dark:border-[#2C2538] select-none ${
+                drawMode || createDrag ? 'touch-none cursor-crosshair' : 'cursor-crosshair'
+              }`}
+            >
+              {/* Hour Background Rows */}
               {hours.slice(0, -1).map((h) => {
                 const startStr = `${String(h).padStart(2, '0')}:00`;
                 const endStr = `${String(h + 1).padStart(2, '0')}:00`;
                 return (
                   <div
                     key={h}
-                    className="group absolute inset-x-0 border-t border-[#ECEFF5] dark:border-[#272133] hover:bg-[#F8FAFD] dark:hover:bg-[#1F1A29]/60 transition-colors"
+                    className="group absolute inset-x-0 border-t border-[#ECEFF5] dark:border-[#272133] hover:bg-[#F8FAFD]/80 dark:hover:bg-[#1F1A29]/50 transition-colors"
                     style={{ top: `${(h - startHour) * PX_PER_HOUR}px`, height: `${PX_PER_HOUR}px` }}
                   >
                     <div className="absolute inset-x-0 top-1/2 border-t border-dotted border-[#F2F5FA] dark:border-[#221D2C] pointer-events-none" />
                     <button
                       type="button"
-                      onClick={() =>
+                      data-block-interactive="true"
+                      onClick={(e) => {
+                        e.stopPropagation();
                         openQuickAddWithDefaults({
                           scheduledDate: selectedDate,
                           startTime: startStr,
                           endTime: endStr,
-                        })
-                      }
+                          estimatedMinutes: 60,
+                        });
+                      }}
                       aria-label={t.addAtHourAria(startStr)}
                       className="opacity-0 group-hover:opacity-100 focus:opacity-100 absolute top-1.5 end-2 rounded-md bg-[var(--dl-primary-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--dl-primary-soft-ink)] transition-opacity z-10"
                     >
@@ -258,11 +637,11 @@ export const TimelineView: React.FC = () => {
 
               {/* End boundary line */}
               <div
-                className="absolute inset-x-0 border-t border-[#ECEFF5] dark:border-[#272133]"
+                className="absolute inset-x-0 border-t border-[#ECEFF5] dark:border-[#272133] pointer-events-none"
                 style={{ top: `${totalHeight}px` }}
               />
 
-              {/* Free-time gap pills (like Structured's breathable spacing cues) */}
+              {/* Free-time gap pills */}
               {timeline.gaps
                 .filter((g) => g.durationMinutes >= 45)
                 .map((gap, idx) => {
@@ -272,38 +651,106 @@ export const TimelineView: React.FC = () => {
                     <button
                       key={`gap-${idx}`}
                       type="button"
-                      onClick={() =>
+                      data-block-interactive="true"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const dur = Math.min(gap.durationMinutes, 60);
                         openQuickAddWithDefaults({
                           scheduledDate: selectedDate,
                           startTime: formatMinutesToHHMM(gap.startMinutes),
-                          endTime: formatMinutesToHHMM(Math.min(gap.endMinutes, gap.startMinutes + 60)),
-                        })
-                      }
+                          endTime: formatMinutesToHHMM(gap.startMinutes + dur),
+                          estimatedMinutes: dur,
+                        });
+                      }}
                       style={{ top: `${topPx + heightPx / 2 - 12}px` }}
-                      className="absolute start-3 z-[5] rounded-full border border-dashed border-[#D8E0EB] dark:border-[#3B334B] bg-white/80 dark:bg-[#1B1722]/80 px-2.5 py-0.5 text-[10px] text-[#8D8298] dark:text-[#9489A3] hover:border-[var(--dl-primary)] hover:text-[var(--dl-primary-text)] transition-colors"
+                      className="absolute start-3 z-[5] rounded-full border border-dashed border-[#D8E0EB] dark:border-[#3B334B] bg-white/85 dark:bg-[#1B1722]/85 px-2.5 py-0.5 text-[10px] text-[#8D8298] dark:text-[#9489A3] hover:border-[var(--dl-primary)] hover:text-[var(--dl-primary-text)] transition-colors"
                     >
                       {t.freeGapLabel(formatDigits(gap.durationMinutes, digits))}
                     </button>
                   );
                 })}
 
+              {/* Live Hand-Drawn Time Box Selection Preview */}
+              {createPreview && (
+                <div
+                  data-testid="timeline-create-preview"
+                  style={{
+                    top: `${(createPreview.startMin - windowStartMin) * PX_PER_MINUTE}px`,
+                    height: `${Math.max(24, createPreview.duration * PX_PER_MINUTE)}px`,
+                    insetInlineStart: '6px',
+                    width: 'calc(100% - 12px)',
+                  }}
+                  className="absolute z-30 pointer-events-none rounded-xl border-2 border-dashed border-[var(--dl-primary)] bg-[var(--dl-primary-soft)]/85 px-3 py-1.5 shadow-md flex flex-col justify-between"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[var(--dl-primary-soft-ink)]">
+                      {t.newBoxPreview}
+                    </span>
+                    <span className="text-[11px] font-mono-num font-semibold text-[var(--dl-primary-soft-ink)]">
+                      {formatDigits(
+                        `${formatMinutesToHHMM(createPreview.startMin)}–${formatMinutesToHHMM(createPreview.endMin)}`,
+                        digits
+                      )}{' '}
+                      · {formatDigits(createPreview.duration, digits)} {taskTr.minUnit}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Sidebar Drag-and-Drop Insertion Preview */}
+              {dropPreview && (
+                <div
+                  style={{
+                    top: `${(dropPreview.min - windowStartMin) * PX_PER_MINUTE}px`,
+                    height: `${Math.max(28, dropPreview.duration * PX_PER_MINUTE)}px`,
+                    insetInlineStart: '6px',
+                    width: 'calc(100% - 12px)',
+                  }}
+                  className="absolute z-25 pointer-events-none rounded-xl border-2 border-dashed border-[var(--dl-primary)] bg-[var(--dl-primary-soft)]/70 px-3 py-1 flex items-center justify-between"
+                >
+                  <span className="text-xs font-semibold text-[var(--dl-primary-soft-ink)]">
+                    {t.dropToSchedule}
+                  </span>
+                  <span className="text-[11px] font-mono-num font-semibold text-[var(--dl-primary-soft-ink)]">
+                    {formatDigits(formatMinutesToHHMM(dropPreview.min), digits)}
+                  </span>
+                </div>
+              )}
+
               {/* Time-Blocked Task Cards */}
               {timeline.blocks.map((block) => {
-                const clampedStart = Math.max(windowStartMin, block.startMinutes);
-                const clampedEnd = Math.min(windowEndMin, block.endMinutes);
+                const isMoving = moveDrag?.task.id === block.task.id && moveDrag.hasMoved;
+                const isResizing = resizeDrag?.task.id === block.task.id && resizeDrag.hasMoved;
+
+                const effectiveStart = isMoving ? moveDrag.previewStartMin : block.startMinutes;
+                const effectiveEnd = isMoving
+                  ? moveDrag.previewStartMin + moveDrag.duration
+                  : isResizing
+                    ? resizeDrag.previewEndMin
+                    : block.endMinutes;
+                const effectiveDuration = Math.max(SNAP_MINUTES, effectiveEnd - effectiveStart);
+
+                const clampedStart = Math.max(windowStartMin, effectiveStart);
+                const clampedEnd = Math.min(windowEndMin, effectiveEnd);
                 if (clampedEnd <= clampedStart) return null;
 
                 const topPx = (clampedStart - windowStartMin) * PX_PER_MINUTE + 2;
                 const heightPx = Math.max(38, (clampedEnd - clampedStart) * PX_PER_MINUTE - 4);
                 const accent = getBlockAccent(block.task);
                 const isDone = block.task.status === 'done';
-                const widthPct = 100 / block.laneCount;
-                const leftPct = block.lane * widthPct;
+                const widthPct = isMoving ? 100 : 100 / block.laneCount;
+                const leftPct = isMoving ? 0 : block.lane * widthPct;
 
                 return (
                   <div
                     key={block.task.id}
+                    data-block-interactive="true"
                     data-testid={`timeline-block-${block.task.id}`}
+                    onPointerDown={(e) => {
+                      const target = e.target as HTMLElement;
+                      if (target.closest('[data-no-body-drag]')) return;
+                      startBlockMove(e, block.task, block.startMinutes, block.durationMinutes, false);
+                    }}
                     style={{
                       top: `${topPx}px`,
                       height: `${heightPx}px`,
@@ -311,46 +758,89 @@ export const TimelineView: React.FC = () => {
                       width: `calc(${widthPct}% - 12px)`,
                       borderInlineStartColor: accent,
                     }}
-                    className={`absolute z-10 rounded-xl border border-[#E4EAF2] dark:border-[#352C44] border-s-4 px-3 py-1.5 shadow-sm flex items-start justify-between gap-2 overflow-hidden transition-all ${
+                    className={`group/card absolute rounded-xl border border-[#E4EAF2] dark:border-[#352C44] border-s-4 px-2.5 py-1.5 shadow-sm flex flex-col justify-between overflow-hidden ${
+                      isMoving || isResizing
+                        ? 'z-30 shadow-xl ring-2 ring-[var(--dl-primary)] opacity-95 cursor-grabbing transition-none'
+                        : 'z-10 hover:shadow-md transition-shadow cursor-grab'
+                    } ${
                       isDone
-                        ? 'bg-[#F4F9F3] dark:bg-[#16231C]/90 opacity-80'
-                        : 'bg-[#FBF9FE] dark:bg-[#231D30] hover:shadow-md'
+                        ? 'bg-[#F4F9F3] dark:bg-[#16231C]/90 opacity-85'
+                        : 'bg-[#FBF9FE] dark:bg-[#231D30]'
                     }`}
                   >
-                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={() => setTaskStatus(block.task.id, isDone ? 'pending' : 'done')}
-                        aria-label={isDone ? taskTr.returnPendingAria(block.task.title) : taskTr.completeAria(block.task.title)}
-                        className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                          isDone
-                            ? 'border-[#3D7A5A] bg-[#3D7A5A] text-white'
-                            : 'border-[#B9AEC5] dark:border-[#564B68] bg-white dark:bg-[#16131C]'
-                        }`}
-                      >
-                        {isDone && <Check className="w-3 h-3" />}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setSelectedTaskId(block.task.id)}
-                        className="text-start min-w-0 flex-1"
-                      >
-                        <div
-                          className={`text-xs font-bold truncate ${
-                            isDone ? 'line-through text-[#7B7085] dark:text-[#8E839D]' : 'text-[#342A3D] dark:text-[#F2EDF7]'
+                    <div className="flex items-start justify-between gap-1.5 min-w-0">
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          data-no-body-drag="true"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTaskStatus(block.task.id, isDone ? 'pending' : 'done');
+                          }}
+                          aria-label={isDone ? taskTr.returnPendingAria(block.task.title) : taskTr.completeAria(block.task.title)}
+                          className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                            isDone
+                              ? 'border-[#3D7A5A] bg-[#3D7A5A] text-white'
+                              : 'border-[#B9AEC5] dark:border-[#564B68] bg-white dark:bg-[#16131C]'
                           }`}
                         >
-                          {block.task.title}
-                        </div>
-                        <div className="text-[10px] text-[#64596E] dark:text-[#B6ACC2] font-mono-num truncate">
-                          {formatDigits(
-                            `${formatMinutesToHHMM(block.startMinutes)}–${formatMinutesToHHMM(block.endMinutes)}`,
-                            digits
-                          )}{' '}
-                          · {formatDigits(block.durationMinutes, digits)} {taskTr.minUnit}
-                        </div>
+                          {isDone && <Check className="w-3 h-3" />}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (Date.now() < suppressClickRef.current) return;
+                            setSelectedTaskId(block.task.id);
+                          }}
+                          className="text-start min-w-0 flex-1"
+                        >
+                          <div
+                            className={`text-xs font-bold truncate ${
+                              isDone ? 'line-through text-[#7B7085] dark:text-[#8E839D]' : 'text-[#342A3D] dark:text-[#F2EDF7]'
+                            }`}
+                          >
+                            {block.task.title}
+                          </div>
+                          <div className="text-[10px] text-[#64596E] dark:text-[#B6ACC2] font-mono-num truncate">
+                            {formatDigits(
+                              `${formatMinutesToHHMM(effectiveStart)}–${formatMinutesToHHMM(effectiveEnd)}`,
+                              digits
+                            )}{' '}
+                            · {formatDigits(effectiveDuration, digits)} {taskTr.minUnit}
+                          </div>
+                        </button>
+                      </div>
+
+                      {/* Touch & Desktop Drag-to-Move Handle */}
+                      <button
+                        type="button"
+                        data-no-body-drag="true"
+                        aria-label={t.dragHandleAria(block.task.title)}
+                        onPointerDown={(e) =>
+                          startBlockMove(e, block.task, block.startMinutes, block.durationMinutes, true)
+                        }
+                        onClick={(e) => e.stopPropagation()}
+                        className="touch-none shrink-0 rounded-md p-1 text-[#8D8298] dark:text-[#9489A3] hover:bg-black/5 dark:hover:bg-white/10 hover:text-[var(--dl-primary-text)] cursor-grab active:cursor-grabbing"
+                      >
+                        <GripVertical className="w-3.5 h-3.5" />
                       </button>
+                    </div>
+
+                    {/* Bottom Edge Resize Handle */}
+                    <div
+                      role="separator"
+                      aria-orientation="horizontal"
+                      aria-label={t.resizeHandleAria(block.task.title)}
+                      data-no-body-drag="true"
+                      onPointerDown={(e) =>
+                        startBlockResize(e, block.task, block.startMinutes, block.endMinutes)
+                      }
+                      onClick={(e) => e.stopPropagation()}
+                      className="touch-none absolute inset-x-2 bottom-0 h-2.5 cursor-ns-resize flex items-center justify-center opacity-40 hover:opacity-100 group-hover/card:opacity-85 transition-opacity"
+                    >
+                      <span className="h-0.5 w-8 rounded-full bg-[#B9AEC5] dark:bg-[#564B68]" />
                     </div>
                   </div>
                 );

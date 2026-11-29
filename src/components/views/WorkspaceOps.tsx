@@ -3,7 +3,9 @@ import {
   AlertCircle,
   BarChart3,
   CheckCircle2,
+  Cloud,
   Download,
+  LogOut,
   Monitor,
   Moon,
   RefreshCw,
@@ -23,8 +25,27 @@ import { getTranslations } from '../../i18n/translations';
 import { InsightsView } from './InsightsView';
 
 export const SyncAndConflictsPanel: React.FC = () => {
-  const { store, syncNow, resolveConflict, removeDevice } = useDayline();
+  const {
+    store,
+    authUser,
+    legacyClaimAvailable,
+    loginAccount,
+    registerAccount,
+    logoutAccount,
+    claimLegacyWorkspace,
+    saveCloudBackup,
+    syncNow,
+    resolveConflict,
+    removeDevice,
+  } = useDayline();
   const [syncing, setSyncing] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [cloudStatus, setCloudStatus] = useState('');
 
   if (!store) return null;
   const lang = store.preferences.language;
@@ -38,8 +59,161 @@ export const SyncAndConflictsPanel: React.FC = () => {
     return t.statusFailed;
   };
 
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setCloudStatus('');
+    setAuthBusy(true);
+    const res =
+      authMode === 'login'
+        ? await loginAccount(email, password)
+        : await registerAccount(email, password, displayName || email.split('@')[0]);
+    setAuthBusy(false);
+    if (!res.ok) {
+      setAuthError(res.error || 'Authentication failed.');
+    } else {
+      setPassword('');
+    }
+  };
+
   return (
     <div className="space-y-5">
+      {/* Cloudflare Account & Multi-Device Auth */}
+      <div className="rounded-2xl border border-[#D4C7E3] dark:border-[#3B304D] bg-white dark:bg-[#1B1722] p-5 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Cloud className="w-5 h-5 text-[var(--dl-primary-text)] shrink-0 mt-0.5" />
+            <div>
+              <h2 className="text-base font-bold text-[#342A3D] dark:text-[#F2EDF7]">{t.cloudAccountTitle}</h2>
+              <p className="mt-0.5 text-xs text-[#64596E] dark:text-[#B6ACC2]">{t.cloudAccountDesc}</p>
+            </div>
+          </div>
+          {authUser && (
+            <button
+              type="button"
+              onClick={() => void logoutAccount()}
+              data-testid="auth-logout-btn"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8E0EB] dark:border-[#3B334B] px-3 py-1.5 text-xs font-medium text-[#342A3D] dark:text-[#F2EDF7] hover:bg-[#F2F5FA] dark:hover:bg-[#241F2E] shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              {t.signOutBtn}
+            </button>
+          )}
+        </div>
+
+        {authUser ? (
+          <div className="rounded-xl border border-[#B9D1B3] dark:border-[#2E4D3E] bg-[#F4F9F3] dark:bg-[#16231C] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="text-[#224A34] dark:text-[#8CD1AC] font-semibold">
+                {t.signedInAs}: {authUser.displayName} ({authUser.email})
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {legacyClaimAvailable && (
+                  <button
+                    type="button"
+                    data-testid="claim-legacy-btn"
+                    onClick={async () => {
+                      const res = await claimLegacyWorkspace();
+                      if (res.ok) setCloudStatus(t.claimLegacyDone(res.importedTasks ?? 0));
+                      else if (res.error) setAuthError(res.error);
+                    }}
+                    className="rounded-lg border border-[#3D7A5A] bg-white dark:bg-[#1B1722] px-3 py-1.5 text-xs font-medium text-[#224A34] dark:text-[#8CD1AC]"
+                  >
+                    {t.claimLegacyBtn}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="cloud-backup-btn"
+                  onClick={async () => {
+                    const res = await saveCloudBackup();
+                    if (res.ok) setCloudStatus(t.cloudBackupDone);
+                    else if (res.error) setAuthError(res.error);
+                  }}
+                  className="rounded-lg bg-[#3D7A5A] dark:bg-[#4B916D] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2F6146]"
+                >
+                  {t.cloudBackupBtn}
+                </button>
+              </div>
+            </div>
+            {cloudStatus && <p className="text-xs font-medium text-[#224A34] dark:text-[#8CD1AC]">{cloudStatus}</p>}
+          </div>
+        ) : (
+          <form onSubmit={(e) => void handleAuthSubmit(e)} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label htmlFor="auth-email" className="block text-[11px] font-medium text-[#64596E] dark:text-[#B6ACC2] mb-1">
+                  {t.emailLabel}
+                </label>
+                <input
+                  id="auth-email"
+                  type="email"
+                  required
+                  dir="ltr"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="w-full rounded-lg border border-[#D8E0EB] dark:border-[#3B334B] bg-white dark:bg-[#16131C] px-3 py-2 text-xs text-[#342A3D] dark:text-[#F2EDF7]"
+                />
+              </div>
+              <div>
+                <label htmlFor="auth-password" className="block text-[11px] font-medium text-[#64596E] dark:text-[#B6ACC2] mb-1">
+                  {t.passwordLabel}
+                </label>
+                <input
+                  id="auth-password"
+                  type="password"
+                  required
+                  minLength={8}
+                  dir="ltr"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full rounded-lg border border-[#D8E0EB] dark:border-[#3B334B] bg-white dark:bg-[#16131C] px-3 py-2 text-xs text-[#342A3D] dark:text-[#F2EDF7]"
+                />
+              </div>
+              {authMode === 'register' && (
+                <div>
+                  <label htmlFor="auth-name" className="block text-[11px] font-medium text-[#64596E] dark:text-[#B6ACC2] mb-1">
+                    {t.displayNameLabel}
+                  </label>
+                  <input
+                    id="auth-name"
+                    type="text"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    className="w-full rounded-lg border border-[#D8E0EB] dark:border-[#3B334B] bg-white dark:bg-[#16131C] px-3 py-2 text-xs text-[#342A3D] dark:text-[#F2EDF7]"
+                  />
+                </div>
+              )}
+            </div>
+
+            {authError && <p className="text-xs text-[#A94429] dark:text-[#F09B85]">{authError}</p>}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="submit"
+                disabled={authBusy}
+                data-testid="auth-submit-btn"
+                className="rounded-lg bg-[var(--dl-primary)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)] disabled:opacity-60"
+              >
+                {authMode === 'login' ? t.signInBtn : t.registerBtn}
+              </button>
+              <button
+                type="button"
+                data-testid="auth-switch-mode"
+                onClick={() => {
+                  setAuthMode(authMode === 'login' ? 'register' : 'login');
+                  setAuthError('');
+                }}
+                className="text-xs font-medium text-[var(--dl-primary-text)] hover:underline"
+              >
+                {authMode === 'login' ? t.switchToRegister : t.switchToLogin}
+              </button>
+            </div>
+            <p className="text-[11px] text-[#64596E] dark:text-[#B6ACC2]">{t.signInRequiredForSync}</p>
+          </form>
+        )}
+      </div>
+
       <div className="rounded-2xl border border-[#E4EAF2] dark:border-[#30293D] bg-white dark:bg-[#1B1722] p-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -53,12 +227,13 @@ export const SyncAndConflictsPanel: React.FC = () => {
           <button
             type="button"
             disabled={syncing}
+            data-testid="sync-now-btn"
             onClick={async () => {
               setSyncing(true);
-              await syncNow();
+              await syncNow(true);
               setSyncing(false);
             }}
-            className="inline-flex items-center gap-2 rounded-lg bg-[#6F4D8C] dark:bg-[#7B549E] px-4 py-2 text-xs font-medium text-white hover:bg-[#5D3E78] dark:hover:bg-[#6D488E] disabled:opacity-60"
+            className="inline-flex items-center gap-2 rounded-lg bg-[var(--dl-primary)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)] disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
             {t.syncNowBtn}

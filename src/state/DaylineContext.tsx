@@ -4,8 +4,10 @@ import {
   LegacyV30BackupSchema,
   type AIDraft,
   type DaylineStore,
+  type DeviceInfo,
   type FocusSession,
   type Habit,
+  type HabitLog,
   type LegacyV30Backup,
   type MoneyEntry,
   type MoneySettings,
@@ -17,14 +19,39 @@ import {
   type Season,
   type SeasonGoal,
   type Subtask,
+  type SyncConflict,
   type Tag,
   type Task,
   type TaskStatus,
-  type Template,
   type UserPreferences,
 } from '../schema/dayline';
-import { loadLocalStore, pushOutboxToServer, saveLocalStore } from '../storage/localDb';
-import { createHlcTimestamp, computeDataChecksum } from '../core/syncEngine';
+import {
+  claimLegacyHubOnServer,
+  clearUserLocalNamespace,
+  createCloudBackupOnServer,
+  fetchAuthSession,
+  fetchSnapshotFromServer,
+  getOrCreateDeviceId,
+  loadLocalStore,
+  loginWithPassword,
+  logoutFromServer,
+  pullFromServer,
+  pushOutboxToServer,
+  registerWithPassword,
+  removeDeviceOnServer,
+  resetQuarantinedStore,
+  resolveConflictOnServer,
+  saveLocalStore,
+  type AuthUserInfo,
+  type PullChange,
+} from '../storage/localDb';
+import {
+  computeDataChecksum,
+  createHlcState,
+  recvHlcClock,
+  tickHlcClock,
+  type HlcState,
+} from '../core/syncEngine';
 import { todayIso } from '../core/calendar';
 import { materializeRollingOccurrences } from '../core/recurrence';
 import { getTranslations } from '../i18n/translations';
@@ -48,6 +75,7 @@ export interface QuickAddDefaults {
   scheduledDate?: string | null;
   startTime?: string;
   endTime?: string;
+  estimatedMinutes?: number;
   planId?: string | null;
 }
 
@@ -57,9 +85,18 @@ interface ToastMessage {
   canUndo?: boolean;
 }
 
+export interface QuarantinedRecoveryState {
+  rawBackupJson: string;
+  error: string;
+}
+
 interface DaylineContextValue {
   store: DaylineStore | null;
   loading: boolean;
+  authUser: AuthUserInfo | null;
+  authToken: string | null;
+  legacyClaimAvailable: boolean;
+  quarantinedRecovery: QuarantinedRecoveryState | null;
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
   workspaceSection: WorkspaceSection;
@@ -80,6 +117,14 @@ interface DaylineContextValue {
   toast: ToastMessage | null;
   dismissToast: () => void;
   undoLast: () => void;
+
+  // Auth & Recovery
+  loginAccount: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  registerAccount: (email: string, password: string, displayName: string) => Promise<{ ok: boolean; error?: string }>;
+  logoutAccount: () => Promise<void>;
+  claimLegacyWorkspace: () => Promise<{ ok: boolean; importedTasks?: number; error?: string }>;
+  saveCloudBackup: () => Promise<{ ok: boolean; id?: string; error?: string }>;
+  resetCorruptWorkspace: () => Promise<void>;
 
   // Task operations
   createTask: (input: Partial<Task> & { title: string }) => Task;
@@ -128,7 +173,7 @@ interface DaylineContextValue {
 
   // Preferences & Sync
   updatePreferences: (patch: Partial<UserPreferences>) => void;
-  syncNow: () => Promise<void>;
+  syncNow: (explicitManual?: boolean) => Promise<void>;
   resolveConflict: (conflictId: string, choice: 'local' | 'remote') => void;
   removeDevice: (deviceId: string) => void;
 
@@ -147,9 +192,137 @@ interface DaylineContextValue {
 
 const DaylineContext = createContext<DaylineContextValue | null>(null);
 
+const COLLECTION_KEYS = [
+  'tasks',
+  'subtasks',
+  'plans',
+  'lifeAreas',
+  'projects',
+  'tags',
+  'habits',
+  'habitLogs',
+  'recurrenceSeries',
+  'recurrenceExceptions',
+  'templates',
+  'focusSessions',
+  'reflections',
+  'seasons',
+  'seasonGoals',
+  'moneyEntries',
+] as const;
+
+type CollectionKey = (typeof COLLECTION_KEYS)[number];
+
+function upsertById<T extends { id: string }>(arr: T[], item: T): T[] {
+  const idx = arr.findIndex((x) => x.id === item.id);
+  if (idx === -1) return [item, ...arr];
+  const copy = [...arr];
+  copy[idx] = item;
+  return copy;
+}
+
+function applyRemoteChangesToStore(prev: DaylineStore, changes: PullChange[], remoteConflicts?: SyncConflict[]): DaylineStore {
+  let next: DaylineStore = { ...prev };
+
+  for (const ch of changes) {
+    if (ch.deviceId === prev.deviceId && ch.clientMutationId) {
+      const alreadySynced = prev.outbox.some((m) => m.clientMutationId === ch.clientMutationId);
+      if (alreadySynced) continue;
+    }
+
+    if (ch.entity === 'preferences') {
+      next = { ...next, preferences: ch.payload as unknown as UserPreferences };
+      continue;
+    }
+    if (ch.entity === 'moneySettings') {
+      next = { ...next, moneySettings: ch.payload as unknown as MoneySettings };
+      continue;
+    }
+    if ((COLLECTION_KEYS as readonly string[]).includes(ch.entity)) {
+      const key = ch.entity as CollectionKey;
+      const item = ch.payload as unknown as { id: string };
+      next = {
+        ...next,
+        [key]: upsertById(next[key] as Array<{ id: string }>, item),
+      } as DaylineStore;
+    }
+  }
+
+  if (remoteConflicts && remoteConflicts.length > 0) {
+    const existingIds = new Set(next.conflicts.map((c) => c.id));
+    const additions = remoteConflicts.filter((c) => !existingIds.has(c.id));
+    if (additions.length > 0) {
+      next.conflicts = [...additions, ...next.conflicts];
+    }
+  }
+
+  return next;
+}
+
+function applySnapshotToStore(
+  prev: DaylineStore,
+  snapshot: {
+    seq?: number;
+    collections?: Record<string, unknown[]>;
+    singletons?: Record<string, unknown>;
+    conflicts?: SyncConflict[];
+    devices?: DeviceInfo[];
+  },
+  nowIso: string
+): DaylineStore {
+  const next: DaylineStore = {
+    ...prev,
+    seq: snapshot.seq ?? prev.seq,
+    lastSyncedAt: nowIso,
+  };
+
+  if (snapshot.collections) {
+    for (const key of COLLECTION_KEYS) {
+      const col = snapshot.collections[key];
+      if (Array.isArray(col)) {
+        (next as Record<string, unknown>)[key] = col;
+      }
+    }
+  }
+  if (snapshot.singletons?.preferences) {
+    next.preferences = snapshot.singletons.preferences as UserPreferences;
+  }
+  if (snapshot.singletons?.moneySettings) {
+    next.moneySettings = snapshot.singletons.moneySettings as MoneySettings;
+  }
+  if (Array.isArray(snapshot.conflicts)) {
+    next.conflicts = snapshot.conflicts;
+  }
+  if (Array.isArray(snapshot.devices) && snapshot.devices.length > 0) {
+    next.devices = snapshot.devices;
+  }
+  return next;
+}
+
+function buildFullWorkspaceMutations(
+  store: DaylineStore,
+  makeMut: (entity: string, entityId: string, op: OutboxMutation['op'], payload: Record<string, unknown>, baseVersion: number, nowIso: string) => OutboxMutation,
+  nowIso: string
+): OutboxMutation[] {
+  const muts: OutboxMutation[] = [];
+  for (const key of COLLECTION_KEYS) {
+    for (const item of store[key] as Array<{ id: string; deletedAt?: string | null }>) {
+      muts.push(makeMut(key, item.id, item.deletedAt ? 'delete' : 'upsert', item as unknown as Record<string, unknown>, 0, nowIso));
+    }
+  }
+  muts.push(makeMut('moneySettings', 'singleton', 'upsert', store.moneySettings as unknown as Record<string, unknown>, 0, nowIso));
+  muts.push(makeMut('preferences', 'singleton', 'upsert', store.preferences as unknown as Record<string, unknown>, 0, nowIso));
+  return muts;
+}
+
 export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const [store, setStore] = useState<DaylineStore | null>(null);
   const [loading, setLoading] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthUserInfo | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [legacyClaimAvailable, setLegacyClaimAvailable] = useState(false);
+  const [quarantinedRecovery, setQuarantinedRecovery] = useState<QuarantinedRecoveryState | null>(null);
+
   const [activeTab, setActiveTab] = useState<NavTab>('today');
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('launcher');
   const [settingsTab, setSettingsTab] = useState<'general' | 'insights'>('general');
@@ -159,6 +332,15 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const namespace = authUser ? `user-${authUser.id}` : 'guest';
+  const namespaceRef = useRef(namespace);
+  namespaceRef.current = namespace;
+
+  const hlcRef = useRef<HlcState>(createHlcState(getOrCreateDeviceId()));
+  const undoStackRef = useRef<DaylineStore[]>([]);
+  const toastTimerRef = useRef<number | null>(null);
+  const syncInFlightRef = useRef(false);
 
   const setQuickAddOpen = useCallback((open: boolean) => {
     if (!open) setQuickAddDefaults(null);
@@ -176,9 +358,6 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     setSettingsTab('insights');
   }, []);
 
-  const undoStackRef = useRef<DaylineStore[]>([]);
-  const toastTimerRef = useRef<number | null>(null);
-
   const showToast = useCallback((text: string, canUndo = false) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToast({ id: String(Date.now()), text, canUndo });
@@ -187,13 +366,76 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
 
   const dismissToast = useCallback(() => setToast(null), []);
 
+  const makeMutation = useCallback(
+    (
+      _deviceId: string,
+      entity: string,
+      entityId: string,
+      op: OutboxMutation['op'],
+      payload: Record<string, unknown>,
+      baseVersion: number,
+      nowIso: string
+    ): OutboxMutation => {
+      const ticked = tickHlcClock(hlcRef.current);
+      hlcRef.current = ticked.nextState;
+      return {
+        clientMutationId: `mut-${crypto.randomUUID()}`,
+        entity,
+        entityId,
+        op,
+        payload,
+        baseVersion,
+        hlc: ticked.hlc,
+        status: 'local',
+        createdAt: nowIso,
+      };
+    },
+    []
+  );
+
+  // Initial Boot: Probe /api/auth/me then load user-scoped IndexedDB cleanly
   useEffect(() => {
     let mounted = true;
-    loadLocalStore().then((loaded) => {
+    (async () => {
+      const session = await fetchAuthSession(null);
       if (!mounted) return;
-      setStore(loaded);
+      setLegacyClaimAvailable(session.legacyClaimAvailable);
+
+      if (session.authenticated && session.user) {
+        setAuthUser(session.user);
+        const userNs = `user-${session.user.id}`;
+        const localRes = await loadLocalStore(userNs, false);
+        if (!mounted) return;
+        if (localRes.status === 'corrupt') {
+          setQuarantinedRecovery({ rawBackupJson: localRes.rawBackupJson, error: localRes.error });
+          setLoading(false);
+          return;
+        }
+        hlcRef.current = createHlcState(localRes.store.deviceId);
+        // Fetch latest server snapshot on session restore
+        const snap = await fetchSnapshotFromServer(null);
+        if (!mounted) return;
+        if (snap.ok && (snap.seq ?? 0) > 0) {
+          const merged = applySnapshotToStore(localRes.store, snap, new Date().toISOString());
+          await saveLocalStore(merged, userNs);
+          setStore(merged);
+        } else {
+          setStore(localRes.store);
+        }
+        setLoading(false);
+        return;
+      }
+
+      const guestRes = await loadLocalStore('guest', true);
+      if (!mounted) return;
+      if (guestRes.status === 'corrupt') {
+        setQuarantinedRecovery({ rawBackupJson: guestRes.rawBackupJson, error: guestRes.error });
+      } else {
+        hlcRef.current = createHlcState(guestRes.store.deviceId);
+        setStore(guestRes.store);
+      }
       setLoading(false);
-    });
+    })();
     return () => {
       mounted = false;
     };
@@ -214,7 +456,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           ...next,
           outbox: mutations.length > 0 ? [...next.outbox, ...mutations] : next.outbox,
         };
-        void saveLocalStore(updatedWithOutbox);
+        void saveLocalStore(updatedWithOutbox, namespaceRef.current);
         if (toastText) {
           showToast(toastText, Boolean(undoable));
         }
@@ -224,101 +466,281 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
-  const syncNow = useCallback(async () => {
-    if (!store) return;
-    const pending = store.outbox.filter((m) => m.status === 'local' || m.status === 'failed');
-    if (pending.length === 0) {
-      // Check pull anyway
+  const syncNow = useCallback(
+    async (explicitManual = false) => {
+      if (!store || syncInFlightRef.current) return;
+      if (!authUser) {
+        if (explicitManual) {
+          const tr = getTranslations(store.preferences.language).context;
+          showToast(tr.signInForCloudSync);
+        }
+        return;
+      }
+
+      syncInFlightRef.current = true;
       try {
-        if (navigator.onLine) {
-          await fetch(`/api/sync/pull?since=${store.seq}`);
-          mutateStore((prev, nowIso) => ({
-            next: { ...prev, lastSyncedAt: nowIso },
+        let nextSeq = store.seq;
+        const pending = store.outbox.filter((m) => m.status === 'local' || m.status === 'failed');
+
+        if (pending.length > 0) {
+          const pushRes = await pushOutboxToServer(store.deviceId, pending, authToken);
+          if (!pushRes.ok) {
+            mutateStore((prev) => ({
+              next: {
+                ...prev,
+                outbox: prev.outbox.map((m) =>
+                  pending.some((p) => p.clientMutationId === m.clientMutationId)
+                    ? { ...m, status: 'failed', errorMessage: pushRes.error }
+                    : m
+                ),
+              },
+            }));
+            if (explicitManual) {
+              showToast(getTranslations(store.preferences.language).context.syncFailed);
+            }
+            return;
+          }
+
+          const ackSet = new Set(pushRes.ackedIds ?? []);
+          const rejectedMap = new Map((pushRes.rejected ?? []).map((r) => [r.clientMutationId, r.error]));
+          nextSeq = pushRes.seq ?? nextSeq;
+
+          mutateStore((prev) => ({
+            next: {
+              ...prev,
+              seq: nextSeq,
+              outbox: prev.outbox.map((m) => {
+                if (ackSet.has(m.clientMutationId)) return { ...m, status: 'synced', errorMessage: undefined };
+                if (rejectedMap.has(m.clientMutationId)) {
+                  return { ...m, status: 'failed', errorMessage: rejectedMap.get(m.clientMutationId) };
+                }
+                return m;
+              }),
+              conflicts:
+                pushRes.conflicts && pushRes.conflicts.length > 0
+                  ? [...pushRes.conflicts, ...prev.conflicts]
+                  : prev.conflicts,
+            },
           }));
         }
-      } catch {
-        // Offline
-      }
-      return;
-    }
 
-    const res = await pushOutboxToServer(store.deviceId, pending);
-    mutateStore((prev, nowIso) => {
-      if (!res.ok) {
-        return {
-          next: {
-            ...prev,
-            outbox: prev.outbox.map((m) =>
-              pending.some((p) => p.clientMutationId === m.clientMutationId)
-                ? { ...m, status: 'failed', errorMessage: res.error }
-                : m
-            ),
-          },
-        };
-      }
-      const ackSet = new Set(res.ackedIds ?? []);
-      return {
-        next: {
-          ...prev,
-          seq: res.seq ?? prev.seq,
-          lastSyncedAt: nowIso,
-          outbox: prev.outbox.map((m) =>
-            ackSet.has(m.clientMutationId) ? { ...m, status: 'synced', errorMessage: undefined } : m
-          ),
-          conflicts: res.conflicts && res.conflicts.length > 0 ? [...prev.conflicts, ...res.conflicts] : prev.conflicts,
-        },
-      };
-    });
-  }, [store, mutateStore]);
+        // Pull remote delta changes
+        const pullRes = await pullFromServer(nextSeq, authToken);
+        if (!pullRes.ok) {
+          if (explicitManual) {
+            showToast(getTranslations(store.preferences.language).context.syncFailed);
+          }
+          return;
+        }
 
-  // Automatic background outbox sync when online & outbox has unsent items
+        if (pullRes.cursorExpired || (nextSeq === 0 && (pullRes.seq ?? 0) > 0)) {
+          const snap = await fetchSnapshotFromServer(authToken);
+          if (snap.ok) {
+            mutateStore((prev, nowIso) => ({
+              next: applySnapshotToStore(prev, snap, nowIso),
+            }));
+          }
+        } else {
+          for (const ch of pullRes.changes ?? []) {
+            if (ch.hlc) {
+              hlcRef.current = recvHlcClock(hlcRef.current, ch.hlc).nextState;
+            }
+          }
+          mutateStore((prev, nowIso) => {
+            const merged = applyRemoteChangesToStore(prev, pullRes.changes ?? [], pullRes.conflicts);
+            return {
+              next: {
+                ...merged,
+                seq: pullRes.seq ?? merged.seq,
+                lastSyncedAt: nowIso,
+              },
+            };
+          });
+        }
+
+        if (explicitManual) {
+          showToast(getTranslations(store.preferences.language).context.cloudSynced);
+        }
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [store, authUser, authToken, mutateStore, showToast]
+  );
+
+  // Automatic background outbox sync when authenticated, online & outbox has unsent items
   useEffect(() => {
-    if (!store) return;
+    if (!store || !authUser) return;
     const unsent = store.outbox.some((m) => m.status === 'local');
     if (unsent && typeof navigator !== 'undefined' && navigator.onLine) {
       const t = window.setTimeout(() => {
-        void syncNow();
+        void syncNow(false);
       }, 450);
       return () => window.clearTimeout(t);
     }
-  }, [store?.outbox.length, syncNow]);
+  }, [store?.outbox.length, authUser, syncNow]);
 
   useEffect(() => {
     const onOnline = () => {
-      void syncNow();
+      if (authUser) void syncNow(false);
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
-  }, [syncNow]);
+  }, [authUser, syncNow]);
+
+  // Optional live WebSocket sync notification when running on Cloudflare Workers
+  useEffect(() => {
+    if (!authUser || typeof window === 'undefined' || !navigator.onLine) return;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(`${proto}//${window.location.host}/api/sync/ws`);
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as { type?: string; sourceDeviceId?: string };
+          if (msg.type === 'sync_available' && msg.sourceDeviceId !== store?.deviceId) {
+            void syncNow(false);
+          }
+        } catch {
+          // ignore
+        }
+      };
+    } catch {
+      // Node dev server ignores WS upgrade cleanly
+    }
+    return () => {
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [authUser?.id]);
+
+  // Auth Account Lifecycle Handlers
+  const registerAccount = useCallback(
+    async (email: string, password: string, displayName: string): Promise<{ ok: boolean; error?: string }> => {
+      const deviceId = store?.deviceId ?? getOrCreateDeviceId();
+      const res = await registerWithPassword(email, password, displayName, deviceId);
+      if (!res.ok || !res.user) {
+        return { ok: false, error: res.error };
+      }
+
+      const token = res.token ?? null;
+      const userNs = `user-${res.user.id}`;
+      const nowIso = new Date().toISOString();
+
+      setAuthUser(res.user);
+      setAuthToken(token);
+
+      // Carry current local workspace into newly registered user namespace and push it to D1
+      const baseStore: DaylineStore = store
+        ? { ...store, seq: 0, outbox: [], conflicts: [] }
+        : ((await loadLocalStore(userNs, true)) as { status: 'ok'; store: DaylineStore }).store;
+
+      const muts = buildFullWorkspaceMutations(
+        baseStore,
+        (entity, entityId, op, payload, baseVersion, ts) =>
+          makeMutation(baseStore.deviceId, entity, entityId, op, payload, baseVersion, ts),
+        nowIso
+      );
+
+      const pushRes = await pushOutboxToServer(baseStore.deviceId, muts, token);
+      const syncedStore: DaylineStore = {
+        ...baseStore,
+        seq: pushRes.seq ?? 0,
+        lastSyncedAt: pushRes.ok ? nowIso : null,
+        outbox: pushRes.ok ? [] : muts,
+      };
+      await saveLocalStore(syncedStore, userNs);
+      setStore(syncedStore);
+      return { ok: true };
+    },
+    [store, makeMutation]
+  );
+
+  const loginAccount = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      const deviceId = store?.deviceId ?? getOrCreateDeviceId();
+      const res = await loginWithPassword(email, password, deviceId);
+      if (!res.ok || !res.user) {
+        return { ok: false, error: res.error };
+      }
+
+      const token = res.token ?? null;
+      const userNs = `user-${res.user.id}`;
+      setAuthUser(res.user);
+      setAuthToken(token);
+
+      const localRes = await loadLocalStore(userNs, false);
+      if (localRes.status === 'corrupt') {
+        setQuarantinedRecovery({ rawBackupJson: localRes.rawBackupJson, error: localRes.error });
+        return { ok: true };
+      }
+
+      const snap = await fetchSnapshotFromServer(token);
+      if (snap.ok && (snap.seq ?? 0) > 0) {
+        const merged = applySnapshotToStore(localRes.store, snap, new Date().toISOString());
+        await saveLocalStore(merged, userNs);
+        setStore(merged);
+      } else {
+        setStore(localRes.store);
+      }
+      return { ok: true };
+    },
+    [store?.deviceId]
+  );
+
+  const logoutAccount = useCallback(async () => {
+    const prevNs = authUser ? `user-${authUser.id}` : 'guest';
+    await logoutFromServer(authToken);
+    if (authUser) {
+      await clearUserLocalNamespace(prevNs);
+    }
+    setAuthUser(null);
+    setAuthToken(null);
+    undoStackRef.current = [];
+    const guestRes = await loadLocalStore('guest', true);
+    if (guestRes.status === 'ok') {
+      setStore(guestRes.store);
+    }
+  }, [authUser, authToken]);
+
+  const claimLegacyWorkspace = useCallback(async () => {
+    if (!authUser) return { ok: false, error: 'Sign in first.' };
+    const res = await claimLegacyHubOnServer(authToken);
+    if (!res.ok) return res;
+    const snap = await fetchSnapshotFromServer(authToken);
+    if (snap.ok) {
+      mutateStore((prev, nowIso) => ({
+        next: applySnapshotToStore(prev, snap, nowIso),
+        toastText: getTranslations(prev.preferences.language).context.legacyClaimed(res.importedTasks ?? 0),
+      }));
+    }
+    return res;
+  }, [authUser, authToken, mutateStore]);
+
+  const saveCloudBackup = useCallback(async () => {
+    if (!store || !authUser) return { ok: false, error: 'Sign in first.' };
+    return createCloudBackupOnServer(store, authToken);
+  }, [store, authUser, authToken]);
+
+  const resetCorruptWorkspace = useCallback(async () => {
+    const clean = await resetQuarantinedStore(namespaceRef.current);
+    setQuarantinedRecovery(null);
+    setStore(clean);
+  }, []);
 
   const undoLast = useCallback(() => {
     const previous = undoStackRef.current.pop();
     if (!previous) return;
     setStore(previous);
-    void saveLocalStore(previous);
+    void saveLocalStore(previous, namespaceRef.current);
     const tr = getTranslations(previous.preferences.language).context;
     showToast(tr.undone);
   }, [showToast]);
 
-  const makeMutation = (
-    deviceId: string,
-    entity: string,
-    entityId: string,
-    op: OutboxMutation['op'],
-    payload: Record<string, unknown>,
-    baseVersion: number,
-    nowIso: string
-  ): OutboxMutation => ({
-    clientMutationId: `mut-${crypto.randomUUID()}`,
-    entity,
-    entityId,
-    op,
-    payload,
-    baseVersion,
-    hlc: createHlcTimestamp(deviceId),
-    status: 'local',
-    createdAt: nowIso,
-  });
+  // ---------- Entity Mutations (All Emit Sync Outbox Records) ----------
 
   const createTask = useCallback(
     (input: Partial<Task> & { title: string }): Task => {
@@ -362,7 +784,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       });
       return task;
     },
-    [store?.tasks, mutateStore]
+    [store?.tasks, mutateStore, makeMutation]
   );
 
   const updateTask = useCallback(
@@ -383,7 +805,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const setTaskStatus = useCallback(
@@ -408,7 +830,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const softDeleteTask = useCallback(
@@ -432,7 +854,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const restoreTask = useCallback(
@@ -455,7 +877,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const archiveTask = useCallback(
@@ -479,7 +901,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const moveTaskOrder = useCallback(
@@ -495,15 +917,24 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
 
         const current = active[idx];
         const neighbor = active[swapIdx];
+        const muts: OutboxMutation[] = [];
         const tasks = prev.tasks.map((t) => {
-          if (t.id === current.id) return { ...t, sortOrder: neighbor.sortOrder, version: t.version + 1, updatedAt: nowIso };
-          if (t.id === neighbor.id) return { ...t, sortOrder: current.sortOrder, version: t.version + 1, updatedAt: nowIso };
+          if (t.id === current.id) {
+            const u = { ...t, sortOrder: neighbor.sortOrder, version: t.version + 1, updatedAt: nowIso };
+            muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+            return u;
+          }
+          if (t.id === neighbor.id) {
+            const u = { ...t, sortOrder: current.sortOrder, version: t.version + 1, updatedAt: nowIso };
+            muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+            return u;
+          }
           return t;
         });
-        return { next: { ...prev, tasks } };
+        return { next: { ...prev, tasks }, mutations: muts };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const addSubtask = useCallback(
@@ -526,31 +957,39 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const toggleSubtask = useCallback(
     (subtaskId: string) => {
       mutateStore((prev, nowIso) => {
-        const subtasks = prev.subtasks.map((s) =>
-          s.id === subtaskId ? { ...s, done: !s.done, version: s.version + 1, updatedAt: nowIso } : s
-        );
-        return { next: { ...prev, subtasks } };
+        const muts: OutboxMutation[] = [];
+        const subtasks = prev.subtasks.map((s) => {
+          if (s.id !== subtaskId) return s;
+          const u = { ...s, done: !s.done, version: s.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'subtasks', u.id, 'upsert', u, s.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, subtasks }, mutations: muts };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const deleteSubtask = useCallback(
     (subtaskId: string) => {
       mutateStore((prev, nowIso) => {
-        const subtasks = prev.subtasks.map((s) =>
-          s.id === subtaskId ? { ...s, deletedAt: nowIso, version: s.version + 1, updatedAt: nowIso } : s
-        );
-        return { next: { ...prev, subtasks } };
+        const muts: OutboxMutation[] = [];
+        const subtasks = prev.subtasks.map((s) => {
+          if (s.id !== subtaskId) return s;
+          const u = { ...s, deletedAt: nowIso, version: s.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'subtasks', u.id, 'delete', u, s.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, subtasks }, mutations: muts };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const createPlan = useCallback(
@@ -567,27 +1006,30 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         const tr = getTranslations(prev.preferences.language).context;
         return {
           next: { ...prev, plans: [...prev.plans, plan] },
+          mutations: [makeMutation(prev.deviceId, 'plans', plan.id, 'upsert', plan, 0, nowIso)],
           toastText: tr.planAdded(plan.title),
           undoable: true,
         };
       });
       return plan;
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const updatePlan = useCallback(
     (id: string, patch: Partial<Plan>) => {
-      mutateStore((prev, nowIso) => ({
-        next: {
-          ...prev,
-          plans: prev.plans.map((p) =>
-            p.id === id ? { ...p, ...patch, version: p.version + 1, updatedAt: nowIso } : p
-          ),
-        },
-      }));
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const plans = prev.plans.map((p) => {
+          if (p.id !== id) return p;
+          const u = { ...p, ...patch, version: p.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'plans', u.id, 'upsert', u, p.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, plans }, mutations: muts };
+      });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const deletePlan = useCallback(
@@ -604,21 +1046,27 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             }
           }
         }
+        const muts: OutboxMutation[] = [];
+        const plans = prev.plans.map((p) => {
+          if (!toDelete.has(p.id)) return p;
+          const u = { ...p, deletedAt: nowIso, version: p.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'plans', u.id, 'delete', u, p.version, nowIso));
+          return u;
+        });
+        const tasks = prev.tasks.map((tk) => {
+          if (!tk.planId || !toDelete.has(tk.planId)) return tk;
+          const u = { ...tk, planId: null, version: tk.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, tk.version, nowIso));
+          return u;
+        });
         return {
-          next: {
-            ...prev,
-            plans: prev.plans.map((p) =>
-              toDelete.has(p.id) ? { ...p, deletedAt: nowIso, version: p.version + 1, updatedAt: nowIso } : p
-            ),
-            tasks: prev.tasks.map((tk) =>
-              tk.planId && toDelete.has(tk.planId) ? { ...tk, planId: null, version: tk.version + 1, updatedAt: nowIso } : tk
-            ),
-          },
+          next: { ...prev, plans, tasks },
+          mutations: muts,
           undoable: true,
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const createProject = useCallback(
@@ -639,11 +1087,12 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         const tr = getTranslations(prev.preferences.language).context;
         return {
           next: { ...prev, projects: [...prev.projects, proj] },
+          mutations: [makeMutation(prev.deviceId, 'projects', proj.id, 'upsert', proj, 0, nowIso)],
           toastText: tr.projectCreated(proj.title),
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const createTag = useCallback(
@@ -662,11 +1111,12 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         const tr = getTranslations(prev.preferences.language).context;
         return {
           next: { ...prev, tags: [...prev.tags, tag] },
+          mutations: [makeMutation(prev.deviceId, 'tags', tag.id, 'upsert', tag, 0, nowIso)],
           toastText: tr.tagCreated(tag.name),
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const createSeasonGoal = useCallback(
@@ -685,26 +1135,29 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           updatedAt: nowIso,
           deletedAt: null,
         };
-        return { next: { ...prev, seasonGoals: [...prev.seasonGoals, goal] } };
+        return {
+          next: { ...prev, seasonGoals: [...prev.seasonGoals, goal] },
+          mutations: [makeMutation(prev.deviceId, 'seasonGoals', goal.id, 'upsert', goal, 0, nowIso)],
+        };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const incrementSeasonGoal = useCallback(
     (goalId: string, delta: number) => {
-      mutateStore((prev, nowIso) => ({
-        next: {
-          ...prev,
-          seasonGoals: prev.seasonGoals.map((g) =>
-            g.id === goalId
-              ? { ...g, currentCount: Math.max(0, g.currentCount + delta), version: g.version + 1, updatedAt: nowIso }
-              : g
-          ),
-        },
-      }));
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const seasonGoals = prev.seasonGoals.map((g) => {
+          if (g.id !== goalId) return g;
+          const u = { ...g, currentCount: Math.max(0, g.currentCount + delta), version: g.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'seasonGoals', u.id, 'upsert', u, g.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, seasonGoals }, mutations: muts };
+      });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const applyTemplateToDay = useCallback(
@@ -715,9 +1168,10 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         const tr = getTranslations(prev.preferences.language).context;
         const newTasks: Task[] = [];
         const newSubs: Subtask[] = [];
+        const muts: OutboxMutation[] = [];
         tpl.items.forEach((item, idx) => {
           const tid = `task-${crypto.randomUUID()}`;
-          newTasks.push({
+          const task: Task = {
             id: tid,
             title: item.title,
             scheduledDate: dateIso,
@@ -743,9 +1197,11 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             version: 1,
             updatedAt: nowIso,
             deletedAt: null,
-          });
+          };
+          newTasks.push(task);
+          muts.push(makeMutation(prev.deviceId, 'tasks', task.id, 'upsert', task, 0, nowIso));
           item.subtasks.forEach((st, sidx) => {
-            newSubs.push({
+            const sub: Subtask = {
               id: `sub-${crypto.randomUUID()}`,
               taskId: tid,
               title: st,
@@ -754,7 +1210,9 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
               version: 1,
               updatedAt: nowIso,
               deletedAt: null,
-            });
+            };
+            newSubs.push(sub);
+            muts.push(makeMutation(prev.deviceId, 'subtasks', sub.id, 'upsert', sub, 0, nowIso));
           });
         });
         return {
@@ -763,11 +1221,12 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             tasks: [...newTasks, ...prev.tasks],
             subtasks: [...prev.subtasks, ...newSubs],
           },
+          mutations: muts,
           toastText: tr.templateApplied(tpl.title),
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const createHabit = useCallback(
@@ -785,10 +1244,14 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           deletedAt: null,
         };
         const tr = getTranslations(prev.preferences.language).context;
-        return { next: { ...prev, habits: [...prev.habits, h] }, toastText: tr.habitAdded(h.title) };
+        return {
+          next: { ...prev, habits: [...prev.habits, h] },
+          mutations: [makeMutation(prev.deviceId, 'habits', h.id, 'upsert', h, 0, nowIso)],
+          toastText: tr.habitAdded(h.title),
+        };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const toggleHabitForDate = useCallback(
@@ -796,35 +1259,33 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       mutateStore((prev, nowIso) => {
         const existing = prev.habitLogs.find((l) => l.habitId === habitId && l.date === dateIso && !l.deletedAt);
         if (existing) {
+          let updated: HabitLog = existing;
+          const habitLogs = prev.habitLogs.map((l) => {
+            if (l.id !== existing.id) return l;
+            updated = { ...l, completed: !l.completed, version: l.version + 1, updatedAt: nowIso };
+            return updated;
+          });
           return {
-            next: {
-              ...prev,
-              habitLogs: prev.habitLogs.map((l) =>
-                l.id === existing.id ? { ...l, completed: !l.completed, version: l.version + 1, updatedAt: nowIso } : l
-              ),
-            },
+            next: { ...prev, habitLogs },
+            mutations: [makeMutation(prev.deviceId, 'habitLogs', existing.id, 'upsert', updated, existing.version, nowIso)],
           };
         }
+        const created: HabitLog = {
+          id: `hlog-${habitId}-${dateIso}`,
+          habitId,
+          date: dateIso,
+          completed: true,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
         return {
-          next: {
-            ...prev,
-            habitLogs: [
-              ...prev.habitLogs,
-              {
-                id: `hlog-${habitId}-${dateIso}`,
-                habitId,
-                date: dateIso,
-                completed: true,
-                version: 1,
-                updatedAt: nowIso,
-                deletedAt: null,
-              },
-            ],
-          },
+          next: { ...prev, habitLogs: [...prev.habitLogs, created] },
+          mutations: [makeMutation(prev.deviceId, 'habitLogs', created.id, 'upsert', created, 0, nowIso)],
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const createRecurrenceSeries = useCallback(
@@ -845,6 +1306,10 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           todayIso(),
           nowIso
         );
+        const muts: OutboxMutation[] = [
+          makeMutation(prev.deviceId, 'recurrenceSeries', series.id, 'upsert', series, 0, nowIso),
+          ...additions.map((tk) => makeMutation(prev.deviceId, 'tasks', tk.id, 'upsert', tk, 0, nowIso)),
+        ];
         const tr = getTranslations(prev.preferences.language).context;
         return {
           next: {
@@ -852,68 +1317,71 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             recurrenceSeries: nextSeries,
             tasks: [...additions, ...prev.tasks],
           },
+          mutations: muts,
           toastText: tr.recurrenceCreated(series.title, additions.length),
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const skipRecurrenceOccurrence = useCallback(
     (seriesId: string, occurrenceDate: string) => {
       mutateStore((prev, nowIso) => {
         const tr = getTranslations(prev.preferences.language).context;
+        const ex = {
+          id: `ex-${crypto.randomUUID()}`,
+          seriesId,
+          occurrenceDate,
+          action: 'skipped' as const,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        const muts: OutboxMutation[] = [
+          makeMutation(prev.deviceId, 'recurrenceExceptions', ex.id, 'upsert', ex, 0, nowIso),
+        ];
+        const tasks = prev.tasks.map((t) => {
+          if (t.seriesId === seriesId && t.occurrenceDate === occurrenceDate) {
+            const u = { ...t, deletedAt: nowIso, version: t.version + 1, updatedAt: nowIso };
+            muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'delete', u, t.version, nowIso));
+            return u;
+          }
+          return t;
+        });
         return {
           next: {
             ...prev,
-            recurrenceExceptions: [
-              ...prev.recurrenceExceptions,
-              {
-                id: `ex-${crypto.randomUUID()}`,
-                seriesId,
-                occurrenceDate,
-                action: 'skipped',
-                version: 1,
-                updatedAt: nowIso,
-                deletedAt: null,
-              },
-            ],
-            tasks: prev.tasks.map((t) =>
-              t.seriesId === seriesId && t.occurrenceDate === occurrenceDate
-                ? { ...t, deletedAt: nowIso, version: t.version + 1, updatedAt: nowIso }
-                : t
-            ),
+            recurrenceExceptions: [...prev.recurrenceExceptions, ex],
+            tasks,
           },
+          mutations: muts,
           toastText: tr.occurrenceSkipped,
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const recordFocusSession = useCallback(
     (session: Omit<FocusSession, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
       mutateStore((prev, nowIso) => {
         const tr = getTranslations(prev.preferences.language).context;
+        const foc: FocusSession = {
+          ...session,
+          id: `foc-${crypto.randomUUID()}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
         return {
-          next: {
-            ...prev,
-            focusSessions: [
-              {
-                ...session,
-                id: `foc-${crypto.randomUUID()}`,
-                version: 1,
-                updatedAt: nowIso,
-                deletedAt: null,
-              },
-              ...prev.focusSessions,
-            ],
-          },
+          next: { ...prev, focusSessions: [foc, ...prev.focusSessions] },
+          mutations: [makeMutation(prev.deviceId, 'focusSessions', foc.id, 'upsert', foc, 0, nowIso)],
           toastText: tr.focusLogged(session.durationMinutes),
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const saveReflection = useCallback(
@@ -924,175 +1392,179 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           (r) => r.date === input.date && r.period === input.period && !r.deletedAt
         );
         if (existing) {
+          let updated: Reflection = existing;
+          const reflections = prev.reflections.map((r) => {
+            if (r.id !== existing.id) return r;
+            updated = { ...r, ...input, version: r.version + 1, updatedAt: nowIso };
+            return updated;
+          });
           return {
-            next: {
-              ...prev,
-              reflections: prev.reflections.map((r) =>
-                r.id === existing.id ? { ...r, ...input, version: r.version + 1, updatedAt: nowIso } : r
-              ),
-            },
+            next: { ...prev, reflections },
+            mutations: [makeMutation(prev.deviceId, 'reflections', existing.id, 'upsert', updated, existing.version, nowIso)],
             toastText: tr.reflectionUpdated,
           };
         }
+        const created: Reflection = {
+          ...input,
+          id: `ref-${crypto.randomUUID()}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
         return {
-          next: {
-            ...prev,
-            reflections: [
-              {
-                ...input,
-                id: `ref-${crypto.randomUUID()}`,
-                version: 1,
-                updatedAt: nowIso,
-                deletedAt: null,
-              },
-              ...prev.reflections,
-            ],
-          },
+          next: { ...prev, reflections: [created, ...prev.reflections] },
+          mutations: [makeMutation(prev.deviceId, 'reflections', created.id, 'upsert', created, 0, nowIso)],
           toastText: tr.reflectionCreated,
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const addMoneyEntry = useCallback(
     (entry: Omit<MoneyEntry, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
       mutateStore((prev, nowIso) => {
         const tr = getTranslations(prev.preferences.language).context;
+        const item: MoneyEntry = {
+          ...entry,
+          id: `mon-${crypto.randomUUID()}`,
+          amount: Math.round(entry.amount * 100) / 100,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
         return {
-          next: {
-            ...prev,
-            moneyEntries: [
-              {
-                ...entry,
-                id: `mon-${crypto.randomUUID()}`,
-                amount: Math.round(entry.amount * 100) / 100,
-                version: 1,
-                updatedAt: nowIso,
-                deletedAt: null,
-              },
-              ...prev.moneyEntries,
-            ],
-          },
+          next: { ...prev, moneyEntries: [item, ...prev.moneyEntries] },
+          mutations: [makeMutation(prev.deviceId, 'moneyEntries', item.id, 'upsert', item, 0, nowIso)],
           toastText: tr.moneyRecorded,
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const updateMoneyEntry = useCallback(
     (id: string, patch: Partial<MoneyEntry>) => {
-      mutateStore((prev, nowIso) => ({
-        next: {
-          ...prev,
-          moneyEntries: prev.moneyEntries.map((m) =>
-            m.id === id
-              ? {
-                  ...m,
-                  ...patch,
-                  amount: patch.amount !== undefined ? Math.round(patch.amount * 100) / 100 : m.amount,
-                  version: m.version + 1,
-                  updatedAt: nowIso,
-                }
-              : m
-          ),
-        },
-      }));
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const moneyEntries = prev.moneyEntries.map((m) => {
+          if (m.id !== id) return m;
+          const u: MoneyEntry = {
+            ...m,
+            ...patch,
+            amount: patch.amount !== undefined ? Math.round(patch.amount * 100) / 100 : m.amount,
+            version: m.version + 1,
+            updatedAt: nowIso,
+          };
+          muts.push(makeMutation(prev.deviceId, 'moneyEntries', u.id, 'upsert', u, m.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, moneyEntries }, mutations: muts };
+      });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const deleteMoneyEntry = useCallback(
     (id: string) => {
       mutateStore((prev, nowIso) => {
         const tr = getTranslations(prev.preferences.language).context;
+        const muts: OutboxMutation[] = [];
+        const moneyEntries = prev.moneyEntries.map((m) => {
+          if (m.id !== id) return m;
+          const u = { ...m, deletedAt: nowIso, version: m.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'moneyEntries', u.id, 'delete', u, m.version, nowIso));
+          return u;
+        });
         return {
-          next: {
-            ...prev,
-            moneyEntries: prev.moneyEntries.map((m) =>
-              m.id === id ? { ...m, deletedAt: nowIso, version: m.version + 1, updatedAt: nowIso } : m
-            ),
-          },
+          next: { ...prev, moneyEntries },
+          mutations: muts,
           toastText: tr.moneyDeleted,
           undoable: true,
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const updateMoneySettings = useCallback(
     (patch: Partial<MoneySettings>) => {
-      mutateStore((prev) => ({
-        next: { ...prev, moneySettings: { ...prev.moneySettings, ...patch } },
-      }));
+      mutateStore((prev, nowIso) => {
+        const nextSettings = { ...prev.moneySettings, ...patch };
+        return {
+          next: { ...prev, moneySettings: nextSettings },
+          mutations: [makeMutation(prev.deviceId, 'moneySettings', 'singleton', 'upsert', nextSettings, 1, nowIso)],
+        };
+      });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const addBudgetCategory = useCallback(
     (name: string, color: string) => {
       const trimmed = name.trim();
       if (!trimmed) return;
-      mutateStore((prev) => {
+      mutateStore((prev, nowIso) => {
         const existing = prev.moneySettings.categories ?? [];
         if (existing.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())) {
           return { next: prev };
         }
+        const nextSettings: MoneySettings = {
+          ...prev.moneySettings,
+          categories: [...existing, { id: `bcat-${crypto.randomUUID().slice(0, 8)}`, name: trimmed, color }],
+        };
         return {
-          next: {
-            ...prev,
-            moneySettings: {
-              ...prev.moneySettings,
-              categories: [...existing, { id: `bcat-${crypto.randomUUID().slice(0, 8)}`, name: trimmed, color }],
-            },
-          },
+          next: { ...prev, moneySettings: nextSettings },
+          mutations: [makeMutation(prev.deviceId, 'moneySettings', 'singleton', 'upsert', nextSettings, 1, nowIso)],
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const updateBudgetCategory = useCallback(
     (id: string, patch: { name?: string; color?: string }) => {
-      mutateStore((prev) => ({
-        next: {
-          ...prev,
-          moneySettings: {
-            ...prev.moneySettings,
-            categories: (prev.moneySettings.categories ?? []).map((c) =>
-              c.id === id ? { ...c, ...patch } : c
-            ),
-          },
-        },
-      }));
+      mutateStore((prev, nowIso) => {
+        const nextSettings: MoneySettings = {
+          ...prev.moneySettings,
+          categories: (prev.moneySettings.categories ?? []).map((c) => (c.id === id ? { ...c, ...patch } : c)),
+        };
+        return {
+          next: { ...prev, moneySettings: nextSettings },
+          mutations: [makeMutation(prev.deviceId, 'moneySettings', 'singleton', 'upsert', nextSettings, 1, nowIso)],
+        };
+      });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const deleteBudgetCategory = useCallback(
     (id: string) => {
-      mutateStore((prev) => ({
-        next: {
-          ...prev,
-          moneySettings: {
-            ...prev.moneySettings,
-            categories: (prev.moneySettings.categories ?? []).filter((c) => c.id !== id),
-          },
-        },
-      }));
+      mutateStore((prev, nowIso) => {
+        const nextSettings: MoneySettings = {
+          ...prev.moneySettings,
+          categories: (prev.moneySettings.categories ?? []).filter((c) => c.id !== id),
+        };
+        return {
+          next: { ...prev, moneySettings: nextSettings },
+          mutations: [makeMutation(prev.deviceId, 'moneySettings', 'singleton', 'upsert', nextSettings, 1, nowIso)],
+        };
+      });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const updatePreferences = useCallback(
     (patch: Partial<UserPreferences>) => {
-      mutateStore((prev) => ({
-        next: { ...prev, preferences: { ...prev.preferences, ...patch } },
-      }));
+      mutateStore((prev, nowIso) => {
+        const nextPrefs = { ...prev.preferences, ...patch };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const resolveConflict = useCallback(
@@ -1101,28 +1573,53 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         const conflict = prev.conflicts.find((c) => c.id === conflictId);
         if (!conflict) return { next: prev };
         const targetVal = choice === 'local' ? conflict.localValue : conflict.remoteValue;
+        const muts: OutboxMutation[] = [];
 
         const tasks: Task[] = prev.tasks.map((t): Task => {
           if (t.id !== conflict.entityId) return t;
+          let updated: Task = t;
           if (conflict.field === 'deletedAt') {
-            return { ...t, deletedAt: targetVal === 'حذف‌شده' || targetVal === 'Deleted' ? nowIso : null, version: t.version + 1, updatedAt: nowIso };
+            updated = {
+              ...t,
+              deletedAt: targetVal === 'Deleted' || targetVal === 'حذف‌شده' ? nowIso : null,
+              version: t.version + 1,
+              updatedAt: nowIso,
+            };
+          } else if (conflict.field === 'title') {
+            updated = {
+              ...t,
+              title: targetVal === 'Empty' || targetVal === 'خالی' ? t.title : targetVal,
+              version: t.version + 1,
+              updatedAt: nowIso,
+            };
+          } else if (conflict.field === 'notes') {
+            updated = {
+              ...t,
+              notes: targetVal === 'Empty' || targetVal === 'خالی' ? '' : targetVal,
+              version: t.version + 1,
+              updatedAt: nowIso,
+            };
+          } else if (conflict.field === 'scheduledDate') {
+            updated = {
+              ...t,
+              scheduledDate: targetVal === 'Empty' || targetVal === 'خالی' ? null : targetVal,
+              version: t.version + 1,
+              updatedAt: nowIso,
+            };
+          } else if (conflict.field === 'deadline') {
+            updated = {
+              ...t,
+              deadline: targetVal === 'Empty' || targetVal === 'خالی' ? null : targetVal,
+              version: t.version + 1,
+              updatedAt: nowIso,
+            };
+          } else if (conflict.field === 'status' && (targetVal === 'pending' || targetVal === 'done' || targetVal === 'wont_do')) {
+            updated = { ...t, status: targetVal, version: t.version + 1, updatedAt: nowIso };
           }
-          if (conflict.field === 'title') {
-            return { ...t, title: targetVal === 'خالی' || targetVal === 'Empty' ? t.title : targetVal, version: t.version + 1, updatedAt: nowIso };
+          if (updated !== t) {
+            muts.push(makeMutation(prev.deviceId, 'tasks', updated.id, 'upsert', updated, t.version, nowIso));
           }
-          if (conflict.field === 'notes') {
-            return { ...t, notes: targetVal === 'خالی' || targetVal === 'Empty' ? '' : targetVal, version: t.version + 1, updatedAt: nowIso };
-          }
-          if (conflict.field === 'scheduledDate') {
-            return { ...t, scheduledDate: targetVal === 'خالی' || targetVal === 'Empty' ? null : targetVal, version: t.version + 1, updatedAt: nowIso };
-          }
-          if (conflict.field === 'deadline') {
-            return { ...t, deadline: targetVal === 'خالی' || targetVal === 'Empty' ? null : targetVal, version: t.version + 1, updatedAt: nowIso };
-          }
-          if (conflict.field === 'status' && (targetVal === 'pending' || targetVal === 'done' || targetVal === 'wont_do')) {
-            return { ...t, status: targetVal, version: t.version + 1, updatedAt: nowIso };
-          }
-          return t;
+          return updated;
         });
 
         const tr = getTranslations(prev.preferences.language).context;
@@ -1132,11 +1629,16 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             tasks,
             conflicts: prev.conflicts.map((c) => (c.id === conflictId ? { ...c, resolvedWith: choice } : c)),
           },
+          mutations: muts,
           toastText: tr.conflictResolved,
         };
       });
+
+      if (authUser) {
+        void resolveConflictOnServer(conflictId, choice, authToken);
+      }
     },
-    [mutateStore]
+    [mutateStore, makeMutation, authUser, authToken]
   );
 
   const removeDevice = useCallback(
@@ -1148,8 +1650,11 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           toastText: tr.deviceRemoved,
         };
       });
+      if (authUser) {
+        void removeDeviceOnServer(deviceId, authToken);
+      }
     },
-    [mutateStore]
+    [mutateStore, authUser, authToken]
   );
 
   const addAIDraft = useCallback(
@@ -1175,7 +1680,6 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
 
         if (item.action === 'schedule_task' && item.targetTaskId) {
           const target = nextTasks.find((t) => t.id === item.targetTaskId);
-          // Client + server invariant: NEVER modify protected or done tasks
           if (target && !target.protected && target.status === 'pending') {
             const updated: Task = {
               ...target,
@@ -1201,6 +1705,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             deletedAt: null,
           };
           nextSubtasks = [...nextSubtasks, sub];
+          newMutations.push(makeMutation(prev.deviceId, 'subtasks', sub.id, 'upsert', sub, 0, nowIso));
         } else {
           const task: Task = {
             id: `task-${crypto.randomUUID()}`,
@@ -1247,7 +1752,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const rejectAIDraftItem = useCallback(
@@ -1292,30 +1797,41 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       try {
         const raw = JSON.parse(rawJson);
         const candidate = raw.data ?? raw;
-        if (raw.checksum && computeDataChecksum(candidate) !== raw.checksum) {
-          return { ok: false, error: tr.backupChecksumError };
+        if (raw.checksum && typeof raw.checksum === 'string' && raw.checksum.startsWith('fnv1a-')) {
+          if (computeDataChecksum(candidate) !== raw.checksum) {
+            return { ok: false, error: tr.backupChecksumError };
+          }
         }
         const parsed = DaylineStoreSchema.safeParse(candidate);
         if (!parsed.success) {
           return { ok: false, error: tr.backupSchemaError };
         }
-        // Safety snapshot before restore (Spec 24.9)
         if (store) {
           localStorage.setItem('dayline_pre_restore_backup', JSON.stringify(store));
         }
-        setStore(parsed.data);
-        void saveLocalStore(parsed.data);
-        const restoredTr = getTranslations(parsed.data.preferences.language).context;
+        const restored = parsed.data;
+        if (authUser) {
+          const nowIso = new Date().toISOString();
+          restored.outbox = buildFullWorkspaceMutations(
+            restored,
+            (entity, entityId, op, payload, baseVersion, ts) =>
+              makeMutation(restored.deviceId, entity, entityId, op, payload, baseVersion, ts),
+            nowIso
+          );
+        }
+        setStore(restored);
+        void saveLocalStore(restored, namespaceRef.current);
+        const restoredTr = getTranslations(restored.preferences.language).context;
         showToast(restoredTr.backupRestoredToast);
         return {
           ok: true,
-          summary: restoredTr.backupSummary(parsed.data.tasks.length, parsed.data.projects.length),
+          summary: restoredTr.backupSummary(restored.tasks.length, restored.projects.length),
         };
       } catch {
         return { ok: false, error: tr.invalidJsonError };
       }
     },
-    [store, showToast]
+    [store, showToast, authUser, makeMutation]
   );
 
   const previewV30Migration = useCallback(
@@ -1361,15 +1877,16 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         const existingLegacy = new Set(prev.tasks.map((t) => t.legacyId).filter(Boolean));
         const newTasks: Task[] = [];
         const newSubs: Subtask[] = [];
+        const muts: OutboxMutation[] = [];
 
         parsed.tasks.forEach((lt, idx) => {
           const legId = lt.id !== undefined ? String(lt.id) : `v30-${idx}-${lt.title.slice(0, 12)}`;
-          if (existingLegacy.has(legId)) return; // Prevent duplicates!
+          if (existingLegacy.has(legId)) return;
           importedCount += 1;
           const tid = `task-${crypto.randomUUID()}`;
           const status: TaskStatus = lt.wontDo || lt.status === 'wont_do' ? 'wont_do' : lt.done || lt.status === 'done' ? 'done' : 'pending';
           const priority = (['low', 'medium', 'high', 'urgent'].includes(lt.priority ?? '') ? lt.priority : 'medium') as Task['priority'];
-          newTasks.push({
+          const tk: Task = {
             id: tid,
             title: lt.title,
             scheduledDate: lt.date ?? null,
@@ -1397,9 +1914,12 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             version: 1,
             updatedAt: nowIso,
             deletedAt: null,
-          });
+          };
+          newTasks.push(tk);
+          muts.push(makeMutation(prev.deviceId, 'tasks', tk.id, 'upsert', tk, 0, nowIso));
+
           (lt.subtasks ?? []).forEach((st, sidx) => {
-            newSubs.push({
+            const sub: Subtask = {
               id: `sub-${crypto.randomUUID()}`,
               taskId: tid,
               title: st.title,
@@ -1408,49 +1928,63 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
               version: 1,
               updatedAt: nowIso,
               deletedAt: null,
-            });
+            };
+            newSubs.push(sub);
+            muts.push(makeMutation(prev.deviceId, 'subtasks', sub.id, 'upsert', sub, 0, nowIso));
           });
         });
 
         const newProjects: Project[] = parsed.projects
           .filter((p) => !prev.projects.some((ep) => ep.title === p.title))
-          .map((p) => ({
-            id: `proj-${crypto.randomUUID()}`,
-            title: p.title,
-            lifeAreaId: null,
-            color: p.color ?? '#6F4D8C',
-            status: 'active',
-            deadline: null,
-            version: 1,
-            updatedAt: nowIso,
-            deletedAt: null,
-          }));
+          .map((p) => {
+            const proj: Project = {
+              id: `proj-${crypto.randomUUID()}`,
+              title: p.title,
+              lifeAreaId: null,
+              color: p.color ?? '#6F4D8C',
+              status: 'active',
+              deadline: null,
+              version: 1,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            muts.push(makeMutation(prev.deviceId, 'projects', proj.id, 'upsert', proj, 0, nowIso));
+            return proj;
+          });
 
         const newHabits: Habit[] = parsed.habits
           .filter((h) => !prev.habits.some((eh) => eh.title === h.title))
-          .map((h) => ({
-            id: `hab-${crypto.randomUUID()}`,
-            title: h.title,
-            frequency: 'daily',
-            targetPerWeek: 7,
-            color: '#3D7A5A',
+          .map((h) => {
+            const hab: Habit = {
+              id: `hab-${crypto.randomUUID()}`,
+              title: h.title,
+              frequency: 'daily',
+              targetPerWeek: 7,
+              color: '#3D7A5A',
+              version: 1,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            muts.push(makeMutation(prev.deviceId, 'habits', hab.id, 'upsert', hab, 0, nowIso));
+            return hab;
+          });
+
+        const newMoney: MoneyEntry[] = parsed.money.map((m) => {
+          const entry: MoneyEntry = {
+            id: `mon-${crypto.randomUUID()}`,
+            kind: m.kind ?? 'variable',
+            title: m.title,
+            amount: Math.round(Math.abs(m.amount)),
+            category: 'v30 Migration',
+            date: m.date ?? todayIso(),
+            recurringMonthly: false,
             version: 1,
             updatedAt: nowIso,
             deletedAt: null,
-          }));
-
-        const newMoney: MoneyEntry[] = parsed.money.map((m) => ({
-          id: `mon-${crypto.randomUUID()}`,
-          kind: m.kind ?? 'variable',
-          title: m.title,
-          amount: Math.round(Math.abs(m.amount)),
-          category: 'v30 Migration',
-          date: m.date ?? todayIso(),
-          recurringMonthly: false,
-          version: 1,
-          updatedAt: nowIso,
-          deletedAt: null,
-        }));
+          };
+          muts.push(makeMutation(prev.deviceId, 'moneyEntries', entry.id, 'upsert', entry, 0, nowIso));
+          return entry;
+        });
 
         const tr = getTranslations(prev.preferences.language).context;
         return {
@@ -1462,34 +1996,44 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             habits: [...prev.habits, ...newHabits],
             moneyEntries: [...newMoney, ...prev.moneyEntries],
           },
+          mutations: muts,
           toastText: tr.v30Migrated(importedCount),
         };
       });
       return { migrationId, importedTasks: importedCount };
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const rollbackMigration = useCallback(
     (migrationId: string) => {
-      mutateStore((prev) => {
+      mutateStore((prev, nowIso) => {
         const tr = getTranslations(prev.preferences.language).context;
+        const muts: OutboxMutation[] = [];
+        const tasks = prev.tasks.map((t) => {
+          if (t.migrationId !== migrationId) return t;
+          const u = { ...t, deletedAt: nowIso, version: t.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'delete', u, t.version, nowIso));
+          return u;
+        });
         return {
-          next: {
-            ...prev,
-            tasks: prev.tasks.filter((t) => t.migrationId !== migrationId),
-          },
+          next: { ...prev, tasks },
+          mutations: muts,
           toastText: tr.v30RolledBack,
         };
       });
     },
-    [mutateStore]
+    [mutateStore, makeMutation]
   );
 
   const value = useMemo<DaylineContextValue>(
     () => ({
       store,
       loading,
+      authUser,
+      authToken,
+      legacyClaimAvailable,
+      quarantinedRecovery,
       activeTab,
       setActiveTab,
       workspaceSection,
@@ -1510,6 +2054,12 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       toast,
       dismissToast,
       undoLast,
+      loginAccount,
+      registerAccount,
+      logoutAccount,
+      claimLegacyWorkspace,
+      saveCloudBackup,
+      resetCorruptWorkspace,
       createTask,
       updateTask,
       setTaskStatus,
@@ -1557,6 +2107,10 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [
       store,
       loading,
+      authUser,
+      authToken,
+      legacyClaimAvailable,
+      quarantinedRecovery,
       activeTab,
       workspaceSection,
       settingsTab,
@@ -1571,6 +2125,12 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       toast,
       dismissToast,
       undoLast,
+      loginAccount,
+      registerAccount,
+      logoutAccount,
+      claimLegacyWorkspace,
+      saveCloudBackup,
+      resetCorruptWorkspace,
       createTask,
       updateTask,
       setTaskStatus,

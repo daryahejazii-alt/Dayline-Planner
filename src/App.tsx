@@ -36,6 +36,8 @@ const DaylineShell: React.FC = () => {
   const {
     store,
     loading,
+    quarantinedRecovery,
+    resetCorruptWorkspace,
     activeTab,
     setActiveTab,
     setWorkspaceSection,
@@ -91,6 +93,46 @@ const DaylineShell: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [setSearchOpen]);
+
+  if (quarantinedRecovery && !store) {
+    const opsT = t.ops;
+    const handleDownloadQuarantine = () => {
+      const blob = new Blob([quarantinedRecovery.rawBackupJson], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `dayline-recovery-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[var(--dl-bg)] text-[var(--dl-ink)] p-4">
+        <div className="w-full max-w-lg rounded-2xl border border-[#E5C6B8] dark:border-[#5D362D] bg-[var(--dl-surface)] p-6 space-y-4 shadow-xl">
+          <h1 className="text-lg font-bold text-[#A94429] dark:text-[#F09B85]">{opsT.recoveryTitle}</h1>
+          <p className="text-sm text-[var(--dl-ink-muted)]">{opsT.recoveryDesc}</p>
+          <p className="text-xs font-mono-num rounded-lg bg-[var(--dl-surface-subtle)] p-2.5 text-[var(--dl-ink)]">
+            {quarantinedRecovery.error}
+          </p>
+          <div className="flex flex-wrap items-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={handleDownloadQuarantine}
+              className="rounded-lg bg-[var(--dl-primary)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)]"
+            >
+              {opsT.recoveryExportBtn}
+            </button>
+            <button
+              type="button"
+              onClick={() => void resetCorruptWorkspace()}
+              className="rounded-lg border border-[var(--dl-border)] px-4 py-2 text-xs font-medium text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
+            >
+              {opsT.recoveryResetBtn}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (loading || !store) {
     return (

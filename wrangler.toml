@@ -1,0 +1,114 @@
+#:schema node_modules/wrangler/config-schema.json
+name = "dayline-planner"
+main = "worker/index.ts"
+compatibility_date = "2025-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/auth/*"]
+
+[observability]
+enabled = true
+
+[vars]
+APP_ENV = "development"
+SOFT_DELETE_RETENTION_DAYS = "30"
+
+# Replace database_id, bucket_name, and KV id with your provisioned Cloudflare resource IDs:
+#   npx wrangler d1 create dayline-db
+#   npx wrangler r2 bucket create dayline-backups
+#   npx wrangler kv namespace create CONFIG_KV
+#   npx wrangler queues create dayline-jobs
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dayline-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "USER_HUB"
+class_name = "UserHubDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UserHubDO"]
+
+[[r2_buckets]]
+binding = "BACKUPS_BUCKET"
+bucket_name = "dayline-backups"
+
+[[kv_namespaces]]
+binding = "CONFIG_KV"
+id = "00000000000000000000000000000000"
+
+[[queues.producers]]
+binding = "DAYLINE_QUEUE"
+queue = "dayline-jobs"
+
+[[queues.consumers]]
+queue = "dayline-jobs"
+max_batch_size = 10
+max_batch_timeout = 5
+
+[triggers]
+crons = ["* * * * *", "0 2 * * *"]
+
+[env.staging]
+name = "dayline-planner-staging"
+[env.staging.vars]
+APP_ENV = "staging"
+SOFT_DELETE_RETENTION_DAYS = "30"
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "dayline-db-staging"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[env.staging.durable_objects.bindings]]
+name = "USER_HUB"
+class_name = "UserHubDO"
+
+[[env.staging.r2_buckets]]
+binding = "BACKUPS_BUCKET"
+bucket_name = "dayline-backups-staging"
+
+[[env.staging.kv_namespaces]]
+binding = "CONFIG_KV"
+id = "00000000000000000000000000000000"
+
+[[env.staging.queues.producers]]
+binding = "DAYLINE_QUEUE"
+queue = "dayline-jobs-staging"
+
+[env.production]
+name = "dayline-planner-prod"
+[env.production.vars]
+APP_ENV = "production"
+SOFT_DELETE_RETENTION_DAYS = "30"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "dayline-db-prod"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[env.production.durable_objects.bindings]]
+name = "USER_HUB"
+class_name = "UserHubDO"
+
+[[env.production.r2_buckets]]
+binding = "BACKUPS_BUCKET"
+bucket_name = "dayline-backups-prod"
+
+[[env.production.kv_namespaces]]
+binding = "CONFIG_KV"
+id = "00000000000000000000000000000000"
+
+[[env.production.queues.producers]]
+binding = "DAYLINE_QUEUE"
+queue = "dayline-jobs-prod"
