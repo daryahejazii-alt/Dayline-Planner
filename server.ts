@@ -1,18 +1,19 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { createDaylineApp, type WorkerEnv } from './worker/app';
-import { createNodeSqliteD1Adapter } from './worker/db/nodeSqliteAdapter';
+import { createNodeSqliteD1Adapter, loadMigrationsFromDir } from './worker/db/nodeSqliteAdapter';
 
 const DATA_DIR = path.resolve(process.cwd(), '.dayline-server-data');
 const SQLITE_PATH = path.join(DATA_DIR, 'dayline.sqlite');
 const LEGACY_STATE_FILE = path.join(DATA_DIR, 'hub-state.json');
-const MIGRATION_PATH = path.resolve(process.cwd(), 'migrations', '0001_init.sql');
+const MIGRATIONS_DIR = path.resolve(process.cwd(), 'migrations');
 
-const schemaSql = fs.readFileSync(MIGRATION_PATH, 'utf-8');
-const { db } = createNodeSqliteD1Adapter(SQLITE_PATH, schemaSql);
+const migrations = loadMigrationsFromDir(MIGRATIONS_DIR);
+const { db } = createNodeSqliteD1Adapter(SQLITE_PATH, migrations);
 
 let legacyHubStateJson: string | undefined;
 try {
@@ -87,6 +88,7 @@ async function handleApiViaHono(req: express.Request, res: express.Response) {
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   const PORT = 3000;
 
   app.all('/api/*', (req, res, next) => {
@@ -98,7 +100,11 @@ async function startServer() {
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -110,7 +116,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Dayline server running on http://0.0.0.0:${PORT} (Hono + SQLite/D1 compatible backend)`);
   });
 }

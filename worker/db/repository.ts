@@ -1,8 +1,14 @@
 import {
+  ActiveFocusTimerSchema,
+  ClassExceptionSchema,
+  ClassScheduleSchema,
+  FinancialAccountSchema,
   FocusSessionSchema,
   HabitLogSchema,
   HabitSchema,
   LifeAreaSchema,
+  MedicationLogSchema,
+  MedicationSchema,
   MoneyEntrySchema,
   MoneySettingsSchema,
   PlanSchema,
@@ -10,8 +16,11 @@ import {
   RecurrenceExceptionSchema,
   RecurrenceSeriesSchema,
   ReflectionSchema,
+  ReusableListSchema,
+  SavingsGoalSchema,
   SeasonGoalSchema,
   SeasonSchema,
+  SubscriptionSchema,
   SubtaskSchema,
   TagSchema,
   TaskSchema,
@@ -41,10 +50,18 @@ export const COLLECTION_ENTITIES = [
   'reflections',
   'seasons',
   'seasonGoals',
+  'classes',
+  'classExceptions',
+  'medications',
+  'medicationLogs',
+  'reusableLists',
   'moneyEntries',
+  'financialAccounts',
+  'subscriptions',
+  'savingsGoals',
 ] as const;
 
-export const SINGLETON_ENTITIES = ['moneySettings', 'preferences'] as const;
+export const SINGLETON_ENTITIES = ['moneySettings', 'preferences', 'activeFocusTimer'] as const;
 
 const ENTITY_SCHEMAS = {
   tasks: TaskSchema,
@@ -62,19 +79,28 @@ const ENTITY_SCHEMAS = {
   reflections: ReflectionSchema,
   seasons: SeasonSchema,
   seasonGoals: SeasonGoalSchema,
+  classes: ClassScheduleSchema,
+  classExceptions: ClassExceptionSchema,
+  medications: MedicationSchema,
+  medicationLogs: MedicationLogSchema,
+  reusableLists: ReusableListSchema,
   moneyEntries: MoneyEntrySchema,
+  financialAccounts: FinancialAccountSchema,
+  subscriptions: SubscriptionSchema,
+  savingsGoals: SavingsGoalSchema,
   moneySettings: MoneySettingsSchema,
   preferences: UserPreferencesSchema,
+  activeFocusTimer: ActiveFocusTimerSchema,
 } as const;
 
 const TRACKED_CONFLICT_FIELDS: Record<string, string[]> = {
   subtasks: ['title', 'done'],
   plans: ['title', 'startDate', 'endDate', 'deadline'],
   lifeAreas: ['title', 'color'],
-  projects: ['title', 'status', 'deadline'],
-  tags: ['name', 'color'],
-  habits: ['title', 'frequency', 'targetPerWeek'],
-  habitLogs: ['completed', 'date'],
+  projects: ['title', 'status', 'deadline', 'priority'],
+  tags: ['name', 'color', 'section'],
+  habits: ['title', 'frequency', 'targetPerWeek', 'targetValue'],
+  habitLogs: ['completed', 'value', 'isRestDay', 'date'],
   recurrenceSeries: ['title', 'type', 'startTime', 'endTime'],
   recurrenceExceptions: ['action', 'movedToDate', 'overrideTitle'],
   templates: ['title', 'description'],
@@ -82,7 +108,15 @@ const TRACKED_CONFLICT_FIELDS: Record<string, string[]> = {
   reflections: ['wins', 'blockers', 'energyLevel'],
   seasons: ['title', 'active'],
   seasonGoals: ['title', 'currentCount', 'targetCount'],
-  moneyEntries: ['title', 'amount', 'category', 'kind', 'date'],
+  classes: ['title', 'instructor', 'startDate', 'endDate'],
+  classExceptions: ['action', 'overrideStartTime', 'overrideEndTime'],
+  medications: ['name', 'dosage', 'active'],
+  medicationLogs: ['status', 'loggedAt'],
+  reusableLists: ['title', 'kind'],
+  moneyEntries: ['title', 'amount', 'currency', 'category', 'kind', 'date', 'confirmed'],
+  financialAccounts: ['name', 'currency', 'initialBalance'],
+  subscriptions: ['title', 'amount', 'billingCycle', 'nextBillingDate', 'active'],
+  savingsGoals: ['title', 'targetAmount', 'currentAmount'],
 };
 
 export function computeNextFireAt(scheduledDate?: string | null, reminderTime?: string | null): string | null {
@@ -96,7 +130,7 @@ export function computeNextFireAt(scheduledDate?: string | null, reminderTime?: 
 export async function findUserByEmail(db: D1LikeDatabase, email: string) {
   return db
     .prepare(
-      'SELECT id, email, password_hash, display_name, role, created_at FROM users WHERE email = ? AND deleted_at IS NULL'
+      'SELECT id, email, password_hash, display_name, role, google_sub, avatar_url, email_verified_at, created_at FROM users WHERE email = ? AND deleted_at IS NULL'
     )
     .bind(email.trim().toLowerCase())
     .first<{
@@ -105,21 +139,76 @@ export async function findUserByEmail(db: D1LikeDatabase, email: string) {
       password_hash: string;
       display_name: string;
       role: string;
+      google_sub: string | null;
+      avatar_url: string | null;
+      email_verified_at: string | null;
       created_at: string;
     }>();
 }
 
+export async function findUserByGoogleSub(db: D1LikeDatabase, googleSub: string) {
+  return db
+    .prepare(
+      'SELECT id, email, password_hash, display_name, role, google_sub, avatar_url, email_verified_at, created_at FROM users WHERE google_sub = ? AND deleted_at IS NULL'
+    )
+    .bind(googleSub)
+    .first<{
+      id: string;
+      email: string;
+      password_hash: string;
+      display_name: string;
+      role: string;
+      google_sub: string | null;
+      avatar_url: string | null;
+      email_verified_at: string | null;
+      created_at: string;
+    }>();
+}
+
+export async function linkGoogleSubToUser(
+  db: D1LikeDatabase,
+  params: { userId: string; googleSub: string; avatarUrl: string | null; nowIso: string }
+) {
+  await db
+    .prepare(
+      `UPDATE users
+       SET google_sub = ?, avatar_url = COALESCE(?, avatar_url), email_verified_at = COALESCE(email_verified_at, ?), updated_at = ?
+       WHERE id = ?`
+    )
+    .bind(params.googleSub, params.avatarUrl, params.nowIso, params.nowIso, params.userId)
+    .run();
+}
+
 export async function createUser(
   db: D1LikeDatabase,
-  params: { id: string; email: string; passwordHash: string; displayName: string; nowIso: string }
+  params: {
+    id: string;
+    email: string;
+    passwordHash: string;
+    displayName: string;
+    nowIso: string;
+    googleSub?: string | null;
+    avatarUrl?: string | null;
+    emailVerifiedAt?: string | null;
+  }
 ) {
   const normEmail = params.email.trim().toLowerCase();
   await db
     .prepare(
-      `INSERT INTO users (id, email, password_hash, display_name, role, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'user', ?, ?)`
+      `INSERT INTO users (id, email, password_hash, display_name, role, google_sub, avatar_url, email_verified_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'user', ?, ?, ?, ?, ?)`
     )
-    .bind(params.id, normEmail, params.passwordHash, params.displayName.trim() || 'Dayline User', params.nowIso, params.nowIso)
+    .bind(
+      params.id,
+      normEmail,
+      params.passwordHash,
+      params.displayName.trim() || 'Dayline User',
+      params.googleSub ?? null,
+      params.avatarUrl ?? null,
+      params.emailVerifiedAt ?? null,
+      params.nowIso,
+      params.nowIso
+    )
     .run();
 
   await db
@@ -130,6 +219,71 @@ export async function createUser(
     )
     .bind(params.id, params.nowIso)
     .run();
+}
+
+export async function createEmailOtp(
+  db: D1LikeDatabase,
+  params: { id: string; email: string; codeHash: string; expiresAt: string; nowIso: string }
+) {
+  const normEmail = params.email.trim().toLowerCase();
+  await db
+    .prepare('UPDATE email_otps SET used_at = ? WHERE email = ? AND used_at IS NULL')
+    .bind(params.nowIso, normEmail)
+    .run();
+
+  await db
+    .prepare(
+      `INSERT INTO email_otps (id, email, code_hash, expires_at, attempts, created_at)
+       VALUES (?, ?, ?, ?, 0, ?)`
+    )
+    .bind(params.id, normEmail, params.codeHash, params.expiresAt, params.nowIso)
+    .run();
+}
+
+export async function verifyEmailOtpRecord(
+  db: D1LikeDatabase,
+  params: { email: string; codeHash: string; nowIso: string }
+): Promise<{ ok: boolean; error?: string }> {
+  const normEmail = params.email.trim().toLowerCase();
+  const latest = await db
+    .prepare(
+      `SELECT id, code_hash, expires_at, used_at, attempts
+       FROM email_otps
+       WHERE email = ? AND used_at IS NULL
+       ORDER BY created_at DESC
+       LIMIT 1`
+    )
+    .bind(normEmail)
+    .first<{
+      id: string;
+      code_hash: string;
+      expires_at: string;
+      used_at: string | null;
+      attempts: number;
+    }>();
+
+  if (!latest) {
+    return { ok: false, error: 'No active verification code found. Request a new code.' };
+  }
+  if (latest.expires_at <= params.nowIso) {
+    return { ok: false, error: 'Verification code has expired. Request a new code.' };
+  }
+  if (latest.attempts >= 5) {
+    return { ok: false, error: 'Too many failed verification attempts. Request a new code.' };
+  }
+  if (latest.code_hash !== params.codeHash) {
+    await db
+      .prepare('UPDATE email_otps SET attempts = attempts + 1 WHERE id = ?')
+      .bind(latest.id)
+      .run();
+    return { ok: false, error: 'Incorrect verification code.' };
+  }
+
+  await db
+    .prepare('UPDATE email_otps SET used_at = ? WHERE id = ?')
+    .bind(params.nowIso, latest.id)
+    .run();
+  return { ok: true };
 }
 
 export async function upsertDevice(
@@ -777,7 +931,15 @@ export async function getFullSnapshot(db: D1LikeDatabase, userId: string) {
     reflections: [],
     seasons: [],
     seasonGoals: [],
+    classes: [],
+    classExceptions: [],
+    medications: [],
+    medicationLogs: [],
+    reusableLists: [],
     moneyEntries: [],
+    financialAccounts: [],
+    subscriptions: [],
+    savingsGoals: [],
   };
 
   for (const row of entitiesRes.results) {

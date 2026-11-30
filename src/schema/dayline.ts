@@ -15,20 +15,49 @@ export type Priority = z.infer<typeof PrioritySchema>;
 export const PlanLevelSchema = z.enum(['yearly', 'monthly', 'weekly']);
 export type PlanLevel = z.infer<typeof PlanLevelSchema>;
 
+export const LinkItemSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  url: z.string(),
+});
+export type LinkItem = z.infer<typeof LinkItemSchema>;
+
+export const TaskAttachmentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  size: z.number().nonnegative().default(0),
+  mimeType: z.string().default('application/octet-stream'),
+  urlOrData: z.string().optional(),
+});
+export type TaskAttachment = z.infer<typeof TaskAttachmentSchema>;
+
+export const ScheduleHistoryEntrySchema = z.object({
+  at: z.string(),
+  fromDate: z.string().nullable().default(null),
+  toDate: z.string().nullable().default(null),
+  reason: z.string().optional(),
+});
+export type ScheduleHistoryEntry = z.infer<typeof ScheduleHistoryEntrySchema>;
+
 export const PlanSchema = z.object({
   id: z.string(),
   level: PlanLevelSchema,
   parentId: z.string().nullable().default(null),
   title: z.string().min(1),
+  description: z.string().default(''),
+  goalIds: z.array(z.string()).default([]),
   startDate: z.string(),
   endDate: z.string(),
   deadline: z.string().nullable().default(null),
-  calendarSystem: CalendarSystemSchema.default('solar_hijri'),
+  calendarSystem: CalendarSystemSchema.default('gregorian'),
   version: z.number().int().default(1),
   updatedAt: z.string(),
   deletedAt: z.string().nullable().default(null),
 });
 export type Plan = z.infer<typeof PlanSchema>;
+
+export const TaskBucketSchema = z.enum(['active', 'inbox', 'someday', 'waiting']);
+export type TaskBucket = z.infer<typeof TaskBucketSchema>;
 
 export const TaskSchema = z.object({
   id: z.string(),
@@ -39,6 +68,7 @@ export const TaskSchema = z.object({
   startTime: z.string().nullable().default(null), // HH:MM
   endTime: z.string().nullable().default(null), // HH:MM
   estimatedMinutes: z.number().int().min(0).default(30),
+  actualMinutes: z.number().int().min(0).default(0),
   priority: PrioritySchema.default('medium'),
   isImportant: z.boolean().default(false),
   isUrgent: z.boolean().default(false),
@@ -46,6 +76,15 @@ export const TaskSchema = z.object({
   projectId: z.string().nullable().default(null),
   notes: z.string().default(''),
   status: TaskStatusSchema.default('pending'),
+  kind: z.enum(['task', 'appointment']).default('task'),
+  bucket: TaskBucketSchema.default('active'),
+  isHardDeadline: z.boolean().default(false),
+  blockedByIds: z.array(z.string()).default([]),
+  links: z.array(LinkItemSchema).default([]),
+  attachments: z.array(TaskAttachmentSchema).default([]),
+  postponeCount: z.number().int().min(0).default(0),
+  scheduleHistory: z.array(ScheduleHistoryEntrySchema).default([]),
+  calendarEventId: z.string().nullable().default(null),
   seriesId: z.string().nullable().default(null),
   occurrenceDate: z.string().nullable().default(null),
   reminderTime: z.string().nullable().default(null), // HH:MM
@@ -66,6 +105,7 @@ export const SubtaskSchema = z.object({
   taskId: z.string(),
   title: z.string().min(1),
   done: z.boolean().default(false),
+  estimatedMinutes: z.number().int().min(0).default(15),
   sortOrder: z.number().default(1000),
   version: z.number().int().default(1),
   updatedAt: z.string(),
@@ -76,31 +116,63 @@ export type Subtask = z.infer<typeof SubtaskSchema>;
 export const LifeAreaSchema = z.object({
   id: z.string(),
   title: z.string().min(1),
-  color: z.string().default('#6F4D8C'),
+  color: z.string().default('#142D50'),
   version: z.number().int().default(1),
   updatedAt: z.string(),
   deletedAt: z.string().nullable().default(null),
 });
 export type LifeArea = z.infer<typeof LifeAreaSchema>;
 
+export const ProjectMilestoneSchema = z.object({
+  id: z.string(),
+  title: z.string().min(1),
+  date: z.string().nullable().default(null),
+  done: z.boolean().default(false),
+});
+export type ProjectMilestone = z.infer<typeof ProjectMilestoneSchema>;
+
 export const ProjectSchema = z.object({
   id: z.string(),
   title: z.string().min(1),
+  description: z.string().default(''),
   lifeAreaId: z.string().nullable().default(null),
-  color: z.string().default('#6F4D8C'),
+  color: z.string().default('#142D50'),
+  icon: z.string().default('folder'),
   status: z.enum(['active', 'completed', 'archived']).default('active'),
+  priority: PrioritySchema.default('medium'),
+  startDate: z.string().nullable().default(null),
   deadline: z.string().nullable().default(null),
+  milestones: z.array(ProjectMilestoneSchema).default([]),
+  notes: z.string().default(''),
+  links: z.array(LinkItemSchema).default([]),
+  budgetLimit: z.number().min(0).nullable().default(null),
+  tagIds: z.array(z.string()).default([]),
+  archivedAt: z.string().nullable().default(null),
   version: z.number().int().default(1),
   updatedAt: z.string(),
   deletedAt: z.string().nullable().default(null),
 });
 export type Project = z.infer<typeof ProjectSchema>;
 
+export const TagSectionSchema = z.enum([
+  'all',
+  'tasks',
+  'projects',
+  'deadlines',
+  'habits',
+  'budget',
+  'classes',
+  'medicine',
+  'lists',
+]);
+export type TagSection = z.infer<typeof TagSectionSchema>;
+
 export const TagSchema = z.object({
   id: z.string(),
   name: z.string().min(1),
   parentId: z.string().nullable().default(null),
-  color: z.string().default('#6F4D8C'),
+  color: z.string().default('#27466B'),
+  section: TagSectionSchema.default('all'),
   version: z.number().int().default(1),
   updatedAt: z.string(),
   deletedAt: z.string().nullable().default(null),
@@ -112,7 +184,13 @@ export const HabitSchema = z.object({
   title: z.string().min(1),
   frequency: z.enum(['daily', 'weekdays', 'custom']).default('daily'),
   targetPerWeek: z.number().int().min(1).max(7).default(7),
-  color: z.string().default('#3D7A5A'),
+  habitType: z.enum(['boolean', 'numeric']).default('boolean'),
+  targetValue: z.number().min(1).default(1),
+  unit: z.string().default(''),
+  restWeekdays: z.array(z.number().int().min(0).max(6)).default([]),
+  tagIds: z.array(z.string()).default([]),
+  color: z.string().default('#2F6F5E'),
+  archivedAt: z.string().nullable().default(null),
   version: z.number().int().default(1),
   updatedAt: z.string(),
   deletedAt: z.string().nullable().default(null),
@@ -124,6 +202,8 @@ export const HabitLogSchema = z.object({
   habitId: z.string(),
   date: z.string(),
   completed: z.boolean().default(true),
+  value: z.number().min(0).default(1),
+  isRestDay: z.boolean().default(false),
   version: z.number().int().default(1),
   updatedAt: z.string(),
   deletedAt: z.string().nullable().default(null),
@@ -136,11 +216,11 @@ export type RecurrenceEndCondition = z.infer<typeof RecurrenceEndConditionSchema
 export const RecurrenceSeriesSchema = z.object({
   id: z.string(),
   title: z.string().min(1),
-  type: z.enum(['daily', 'weekly', 'monthly', 'yearly']),
+  type: z.enum(['daily', 'weekdays', 'weekly', 'monthly', 'yearly']),
   interval: z.number().int().min(1).max(365).default(1),
   daysOfWeek: z.array(z.number().int().min(0).max(6)).default([]),
   dayOfMonth: z.number().int().min(1).max(31).optional(),
-  calendarSystem: CalendarSystemSchema.default('solar_hijri'),
+  calendarSystem: CalendarSystemSchema.default('gregorian'),
   startDate: z.string(),
   endCondition: RecurrenceEndConditionSchema.default('never'),
   endDate: z.string().optional(),
@@ -153,6 +233,8 @@ export const RecurrenceSeriesSchema = z.object({
   isImportant: z.boolean().default(false),
   isUrgent: z.boolean().default(false),
   projectId: z.string().nullable().default(null),
+  kind: z.enum(['task', 'appointment']).default('task'),
+  tagIds: z.array(z.string()).default([]),
   reminderTime: z.string().nullable().default(null),
   version: z.number().int().default(1),
   updatedAt: z.string(),
@@ -209,6 +291,23 @@ export const FocusSessionSchema = z.object({
 });
 export type FocusSession = z.infer<typeof FocusSessionSchema>;
 
+export const ActiveFocusTimerSchema = z.object({
+  id: z.string().default('singleton'),
+  mode: z.enum(['standard', 'custom', 'continuous']).default('standard'),
+  status: z.enum(['idle', 'running', 'paused']).default('idle'),
+  phase: z.enum(['work', 'short_break', 'long_break']).default('work'),
+  taskId: z.string().nullable().default(null),
+  taskTitle: z.string().nullable().default(null),
+  workMinutes: z.number().int().min(1).default(25),
+  breakMinutes: z.number().int().min(1).default(5),
+  startedAt: z.string().nullable().default(null),
+  accumulatedElapsedSeconds: z.number().int().min(0).default(0),
+  targetEndAt: z.string().nullable().default(null),
+  cycleCount: z.number().int().min(0).default(0),
+  updatedAt: z.string(),
+});
+export type ActiveFocusTimer = z.infer<typeof ActiveFocusTimerSchema>;
+
 export const ReflectionSchema = z.object({
   id: z.string(),
   date: z.string(),
@@ -250,6 +349,109 @@ export const SeasonGoalSchema = z.object({
 });
 export type SeasonGoal = z.infer<typeof SeasonGoalSchema>;
 
+// Classes & University Schedule
+export const ClassSessionSlotSchema = z.object({
+  id: z.string(),
+  dayOfWeek: z.number().int().min(0).max(6), // 0 = Sun .. 6 = Sat
+  startTime: z.string(), // HH:MM
+  endTime: z.string(),   // HH:MM
+  location: z.string().default(''),
+});
+export type ClassSessionSlot = z.infer<typeof ClassSessionSlotSchema>;
+
+export const ClassScheduleSchema = z.object({
+  id: z.string(),
+  title: z.string().min(1),
+  instructor: z.string().default(''),
+  color: z.string().default('#27466B'),
+  startDate: z.string(),
+  endDate: z.string(),
+  sessions: z.array(ClassSessionSlotSchema).default([]),
+  tagIds: z.array(z.string()).default([]),
+  notes: z.string().default(''),
+  protected: z.boolean().default(true),
+  version: z.number().int().default(1),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type ClassSchedule = z.infer<typeof ClassScheduleSchema>;
+
+export const ClassExceptionSchema = z.object({
+  id: z.string(),
+  classId: z.string(),
+  date: z.string(), // YYYY-MM-DD
+  action: z.enum(['cancelled', 'rescheduled', 'holiday']),
+  overrideStartTime: z.string().nullable().default(null),
+  overrideEndTime: z.string().nullable().default(null),
+  overrideLocation: z.string().nullable().default(null),
+  note: z.string().default(''),
+  version: z.number().int().default(1),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type ClassException = z.infer<typeof ClassExceptionSchema>;
+
+// Medicine Tracking (strictly non-diagnostic reminder & logging)
+export const MedicationSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1),
+  dosage: z.string().default(''),
+  scheduleTimes: z.array(z.string()).default(['08:00']), // HH:MM[]
+  frequency: z.enum(['daily', 'specific_days', 'interval']).default('daily'),
+  daysOfWeek: z.array(z.number().int().min(0).max(6)).default([]),
+  intervalDays: z.number().int().min(1).max(90).default(1),
+  startDate: z.string().default('2026-01-01'),
+  notes: z.string().default(''),
+  active: z.boolean().default(true),
+  protected: z.boolean().default(true),
+  color: z.string().default('#2D7A67'),
+  tagIds: z.array(z.string()).default([]),
+  version: z.number().int().default(1),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type Medication = z.infer<typeof MedicationSchema>;
+
+export const MedicationLogSchema = z.object({
+  id: z.string(),
+  medicationId: z.string(),
+  date: z.string(), // YYYY-MM-DD
+  scheduledTime: z.string(), // HH:MM
+  status: z.enum(['taken', 'not_taken', 'skipped']),
+  loggedAt: z.string(),
+  note: z.string().default(''),
+  version: z.number().int().default(1),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type MedicationLog = z.infer<typeof MedicationLogSchema>;
+
+// Reusable Lists (Packing, Shopping, Checklists)
+export const ReusableListItemSchema = z.object({
+  id: z.string(),
+  title: z.string().min(1),
+  section: z.string().default('General'),
+  checked: z.boolean().default(false),
+  quantity: z.string().optional(),
+  promotedTaskId: z.string().nullable().default(null),
+});
+export type ReusableListItem = z.infer<typeof ReusableListItemSchema>;
+
+export const ReusableListSchema = z.object({
+  id: z.string(),
+  title: z.string().min(1),
+  kind: z.enum(['packing', 'shopping', 'checklist', 'custom']).default('checklist'),
+  icon: z.string().default('list'),
+  color: z.string().default('#142D50'),
+  items: z.array(ReusableListItemSchema).default([]),
+  tagIds: z.array(z.string()).default([]),
+  version: z.number().int().default(1),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type ReusableList = z.infer<typeof ReusableListSchema>;
+
+// Finance & Multi-Currency Budget Overhaul
 export const CurrencyCodeSchema = z.enum([
   'USD',
   'EUR',
@@ -266,12 +468,70 @@ export type CurrencyCode = z.infer<typeof CurrencyCodeSchema>;
 export const BudgetCategorySchema = z.object({
   id: z.string(),
   name: z.string().min(1),
-  color: z.string().default('#6F4D8C'),
+  color: z.string().default('#142D50'),
+  monthlyLimit: z.number().min(0).default(0),
 });
 export type BudgetCategory = z.infer<typeof BudgetCategorySchema>;
 
+export const FinancialAccountSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1),
+  accountType: z.enum(['cash', 'bank', 'card', 'savings', 'investment']).default('bank'),
+  currency: CurrencyCodeSchema.default('USD'),
+  initialBalance: z.number().default(0),
+  color: z.string().default('#142D50'),
+  version: z.number().int().default(1),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type FinancialAccount = z.infer<typeof FinancialAccountSchema>;
+
+export const SubscriptionSchema = z.object({
+  id: z.string(),
+  title: z.string().min(1),
+  amount: z.number().min(0),
+  currency: CurrencyCodeSchema.default('USD'),
+  billingCycle: z.enum(['weekly', 'monthly', 'yearly']).default('monthly'),
+  nextBillingDate: z.string(),
+  category: z.string().default('Subscriptions'),
+  accountId: z.string().nullable().default(null),
+  autoConfirm: z.boolean().default(false),
+  active: z.boolean().default(true),
+  version: z.number().int().default(1),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type Subscription = z.infer<typeof SubscriptionSchema>;
+
+export const SavingsGoalSchema = z.object({
+  id: z.string(),
+  title: z.string().min(1),
+  targetAmount: z.number().min(1),
+  currentAmount: z.number().min(0).default(0),
+  currency: CurrencyCodeSchema.default('USD'),
+  deadline: z.string().nullable().default(null),
+  accountId: z.string().nullable().default(null),
+  color: z.string().default('#2F6F5E'),
+  version: z.number().int().default(1),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type SavingsGoal = z.infer<typeof SavingsGoalSchema>;
+
 export const MoneySettingsSchema = z.object({
   currency: CurrencyCodeSchema.default('USD'),
+  reportingCurrency: CurrencyCodeSchema.optional(),
+  exchangeRates: z.record(z.string(), z.number().positive()).default({
+    USD: 1,
+    EUR: 0.92,
+    GBP: 0.79,
+    CAD: 1.38,
+    AED: 3.67,
+    TRY: 34.5,
+    TOMAN: 70000,
+    IRT: 70000,
+    IRR: 700000,
+  }),
   monthlyBudget: z.number().min(0).default(4500),
   budgetStart: z.string().optional(),
   budgetEnd: z.string().optional(),
@@ -281,11 +541,20 @@ export type MoneySettings = z.infer<typeof MoneySettingsSchema>;
 
 export const MoneyEntrySchema = z.object({
   id: z.string(),
-  kind: z.enum(['income', 'fixed', 'variable']),
+  kind: z.enum(['income', 'fixed', 'variable', 'transfer', 'scheduled']),
   title: z.string().min(1),
   amount: z.number().min(0),
+  currency: CurrencyCodeSchema.optional(),
   category: z.string().default('General'),
   date: z.string(),
+  dueDate: z.string().nullable().default(null),
+  confirmed: z.boolean().default(true),
+  accountId: z.string().nullable().default(null),
+  toAccountId: z.string().nullable().default(null),
+  projectId: z.string().nullable().default(null),
+  tagIds: z.array(z.string()).default([]),
+  receiptDataUrl: z.string().nullable().default(null),
+  receiptName: z.string().nullable().default(null),
   recurringMonthly: z.boolean().default(false),
   version: z.number().int().default(1),
   updatedAt: z.string(),
@@ -295,6 +564,23 @@ export type MoneyEntry = z.infer<typeof MoneyEntrySchema>;
 
 export const ThemeModeSchema = z.enum(['system', 'light', 'dark']).default('system');
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;
+
+export const DashboardModuleConfigSchema = z.object({
+  id: z.string(),
+  visible: z.boolean().default(true),
+  order: z.number().int(),
+});
+export type DashboardModuleConfig = z.infer<typeof DashboardModuleConfigSchema>;
+
+export const DEFAULT_DASHBOARD_MODULES: DashboardModuleConfig[] = [
+  { id: 'overview', visible: true, order: 0 },
+  { id: 'priorities', visible: true, order: 1 },
+  { id: 'deadlines', visible: true, order: 2 },
+  { id: 'hourly_preview', visible: true, order: 3 },
+  { id: 'tasks', visible: true, order: 4 },
+  { id: 'habits', visible: true, order: 5 },
+  { id: 'schedule_health', visible: true, order: 6 },
+];
 
 export const UserPreferencesSchema = z.object({
   language: LanguageSchema.default('en'),
@@ -306,9 +592,19 @@ export const UserPreferencesSchema = z.object({
   dailyCapacityTasks: z.number().int().min(1).max(30).default(7),
   displayName: z.string().default('Dayline Personal'),
   themeMode: ThemeModeSchema.default('system'),
-  accentColor: z.string().default('#6F4D8C'),
+  accentColor: z.string().default('#142D50'),
   workStartHour: z.number().int().min(0).max(22).default(6),
   workEndHour: z.number().int().min(1).max(24).default(23),
+  breakMinutesBetweenTasks: z.number().int().min(0).max(60).default(10),
+  holidayRegion: z.enum(['none', 'iran', 'us', 'global']).default('global'),
+  deadlineHorizonDays: z.number().int().min(1).max(30).default(7),
+  defaultFocusWorkMinutes: z.number().int().min(5).max(180).default(25),
+  defaultFocusBreakMinutes: z.number().int().min(1).max(60).default(5),
+  reviewPromptEnabled: z.boolean().default(true),
+  googleCalendarAutoSync: z.boolean().default(false),
+  googleCalendarSelectedId: z.string().default('primary'),
+  lastRolloverCheckedDate: z.string().nullable().default(null),
+  dashboardModules: z.array(DashboardModuleConfigSchema).default(DEFAULT_DASHBOARD_MODULES),
 });
 export type UserPreferences = z.infer<typeof UserPreferencesSchema>;
 
@@ -389,11 +685,20 @@ export const DaylineStoreSchema = z.object({
   recurrenceExceptions: z.array(RecurrenceExceptionSchema),
   templates: z.array(TemplateSchema),
   focusSessions: z.array(FocusSessionSchema),
+  activeFocusTimer: ActiveFocusTimerSchema.nullable().default(null),
   reflections: z.array(ReflectionSchema),
   seasons: z.array(SeasonSchema),
   seasonGoals: z.array(SeasonGoalSchema),
+  classes: z.array(ClassScheduleSchema).default([]),
+  classExceptions: z.array(ClassExceptionSchema).default([]),
+  medications: z.array(MedicationSchema).default([]),
+  medicationLogs: z.array(MedicationLogSchema).default([]),
+  reusableLists: z.array(ReusableListSchema).default([]),
   moneySettings: MoneySettingsSchema,
   moneyEntries: z.array(MoneyEntrySchema),
+  financialAccounts: z.array(FinancialAccountSchema).default([]),
+  subscriptions: z.array(SubscriptionSchema).default([]),
+  savingsGoals: z.array(SavingsGoalSchema).default([]),
   aiDrafts: z.array(AIDraftSchema),
   outbox: z.array(OutboxMutationSchema),
   conflicts: z.array(SyncConflictSchema),

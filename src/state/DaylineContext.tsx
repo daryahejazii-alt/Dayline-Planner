@@ -2,13 +2,19 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   DaylineStoreSchema,
   LegacyV30BackupSchema,
+  type ActiveFocusTimer,
   type AIDraft,
+  type ClassException,
+  type ClassSchedule,
   type DaylineStore,
   type DeviceInfo,
+  type FinancialAccount,
   type FocusSession,
   type Habit,
   type HabitLog,
   type LegacyV30Backup,
+  type Medication,
+  type MedicationLog,
   type MoneyEntry,
   type MoneySettings,
   type OutboxMutation,
@@ -16,11 +22,15 @@ import {
   type Project,
   type RecurrenceSeries,
   type Reflection,
+  type ReusableList,
+  type SavingsGoal,
   type Season,
   type SeasonGoal,
+  type Subscription,
   type Subtask,
   type SyncConflict,
   type Tag,
+  type TagSection,
   type Task,
   type TaskStatus,
   type UserPreferences,
@@ -42,6 +52,9 @@ import {
   resetQuarantinedStore,
   resolveConflictOnServer,
   saveLocalStore,
+  signInWithGoogleServer,
+  startEmailOtp,
+  verifyEmailOtp,
   type AuthUserInfo,
   type PullChange,
 } from '../storage/localDb';
@@ -52,24 +65,51 @@ import {
   tickHlcClock,
   type HlcState,
 } from '../core/syncEngine';
-import { todayIso } from '../core/calendar';
+import { addDaysIso, todayIso } from '../core/calendar';
 import { materializeRollingOccurrences } from '../core/recurrence';
+import { wouldCreateDependencyCycle } from '../core/planner';
+import { parseICSFileToEvents } from '../core/ics';
+import type { ScheduleProposalItem } from '../core/scheduler';
+import {
+  signInWithGooglePopup,
+  signOutFirebaseGoogle,
+} from '../services/firebaseAuth';
+import {
+  pushTaskToGoogleCalendar,
+  type GoogleCalendarEventItem,
+} from '../services/googleCalendar';
 import { getTranslations } from '../i18n/translations';
 
-export type NavTab = 'today' | 'timeline' | 'calendar' | 'plan' | 'workspace';
+export type NavTab = 'today' | 'timeline' | 'calendar' | 'plan' | 'settings';
 
-export type WorkspaceSection =
-  | 'launcher'
+export type PlannerSection =
+  | 'overview'
   | 'inbox'
   | 'eisenhower'
-  | 'money'
+  | 'budget'
   | 'focus'
-  | 'tags'
   | 'habits'
-  | 'archive'
+  | 'projects'
+  | 'goals'
+  | 'seasons'
+  | 'coach'
+  | 'wontdo'
+  | 'deadlines'
+  | 'templates';
+
+export type SettingsSection =
+  | 'launcher'
+  | 'account'
+  | 'appearance'
+  | 'dashboard'
+  | 'scheduling'
+  | 'tags'
+  | 'classes'
+  | 'medicine'
+  | 'lists'
+  | 'analytics'
   | 'sync'
-  | 'integrations'
-  | 'settings';
+  | 'integrations';
 
 export interface QuickAddDefaults {
   scheduledDate?: string | null;
@@ -77,6 +117,16 @@ export interface QuickAddDefaults {
   endTime?: string;
   estimatedMinutes?: number;
   planId?: string | null;
+  projectId?: string | null;
+  kind?: 'task' | 'appointment';
+  bucket?: Task['bucket'];
+}
+
+export interface GooglePendingCreateState {
+  accessToken: string;
+  email: string;
+  displayName: string;
+  avatarUrl?: string | null;
 }
 
 interface ToastMessage {
@@ -97,13 +147,21 @@ interface DaylineContextValue {
   authToken: string | null;
   legacyClaimAvailable: boolean;
   quarantinedRecovery: QuarantinedRecoveryState | null;
+  googlePendingCreate: GooglePendingCreateState | null;
+
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
-  workspaceSection: WorkspaceSection;
-  setWorkspaceSection: (sec: WorkspaceSection) => void;
-  settingsTab: 'general' | 'insights';
-  setSettingsTab: (tab: 'general' | 'insights') => void;
+  plannerSection: PlannerSection;
+  setPlannerSection: (sec: PlannerSection) => void;
+  settingsSection: SettingsSection;
+  setSettingsSection: (sec: SettingsSection) => void;
+  tagsSectionFilter: TagSection;
+  setTagsSectionFilter: (sec: TagSection) => void;
+  openPlannerSection: (sec: PlannerSection) => void;
+  openSettingsSection: (sec: SettingsSection) => void;
+  openPlannerTagsManager: (section?: TagSection) => void;
   openInsights: () => void;
+
   selectedTaskId: string | null;
   setSelectedTaskId: (id: string | null) => void;
   quickAddOpen: boolean;
@@ -121,6 +179,11 @@ interface DaylineContextValue {
   // Auth & Recovery
   loginAccount: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   registerAccount: (email: string, password: string, displayName: string) => Promise<{ ok: boolean; error?: string }>;
+  requestEmailOtp: (email: string) => Promise<{ ok: boolean; delivery?: string; devCode?: string; error?: string }>;
+  verifyEmailOtpCode: (email: string, code: string, displayName?: string) => Promise<{ ok: boolean; isNewUser?: boolean; error?: string }>;
+  signInWithGoogle: () => Promise<{ ok: boolean; requiresConfirmation?: boolean; error?: string }>;
+  confirmGoogleCreateAccount: () => Promise<{ ok: boolean; error?: string }>;
+  cancelGoogleCreateAccount: () => void;
   logoutAccount: () => Promise<void>;
   claimLegacyWorkspace: () => Promise<{ ok: boolean; importedTasks?: number; error?: string }>;
   saveCloudBackup: () => Promise<{ ok: boolean; id?: string; error?: string }>;
@@ -129,14 +192,20 @@ interface DaylineContextValue {
   // Task operations
   createTask: (input: Partial<Task> & { title: string }) => Task;
   updateTask: (id: string, patch: Partial<Task>) => void;
+  bulkUpdateTasks: (ids: string[], patch: Partial<Task>) => void;
   setTaskStatus: (id: string, status: TaskStatus) => void;
   softDeleteTask: (id: string) => void;
   restoreTask: (id: string) => void;
   archiveTask: (id: string) => void;
   moveTaskOrder: (id: string, direction: 'up' | 'down') => void;
+  addTaskDependency: (taskId: string, blockerId: string) => boolean;
+  removeTaskDependency: (taskId: string, blockerId: string) => void;
+  applyDailyRollover: (decisions: Array<{ taskId: string; action: 'today' | 'tomorrow' | 'wont_do' | 'drop_date' }>) => void;
+  applySmartScheduleProposals: (proposals: ScheduleProposalItem[], dateIso: string) => void;
 
   // Subtasks
-  addSubtask: (taskId: string, title: string) => void;
+  addSubtask: (taskId: string, title: string, estimatedMinutes?: number) => void;
+  updateSubtask: (subtaskId: string, patch: Partial<Subtask>) => void;
   toggleSubtask: (subtaskId: string) => void;
   deleteSubtask: (subtaskId: string) => void;
 
@@ -144,32 +213,95 @@ interface DaylineContextValue {
   createPlan: (input: Omit<Plan, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => Plan;
   updatePlan: (id: string, patch: Partial<Plan>) => void;
   deletePlan: (id: string) => void;
-  createProject: (title: string, lifeAreaId: string | null, deadline: string | null, color?: string) => void;
-  createTag: (name: string, parentId: string | null, color?: string) => void;
+  createProject: (input: Partial<Project> & { title: string }) => Project | null;
+  updateProject: (id: string, patch: Partial<Project>) => void;
+  deleteProject: (id: string) => void;
+  restoreProject: (id: string) => void;
+  createTag: (name: string, parentId: string | null, color?: string, section?: TagSection) => void;
+  updateTag: (id: string, patch: Partial<Tag>) => void;
+  deleteTag: (id: string) => void;
   createSeasonGoal: (seasonId: string, title: string, targetCount: number, unit: string) => void;
   incrementSeasonGoal: (goalId: string, delta: number) => void;
   applyTemplateToDay: (templateId: string, dateIso: string) => void;
 
   // Habits
-  createHabit: (title: string, frequency: Habit['frequency'], targetPerWeek: number) => void;
+  createHabit: (input: Partial<Habit> & { title: string }) => void;
+  updateHabit: (id: string, patch: Partial<Habit>) => void;
+  deleteHabit: (id: string) => void;
   toggleHabitForDate: (habitId: string, dateIso: string) => void;
+  logHabitNumericValue: (habitId: string, dateIso: string, value: number) => void;
+  toggleHabitRestDay: (habitId: string, dateIso: string) => void;
 
   // Recurrence
   createRecurrenceSeries: (input: Omit<RecurrenceSeries, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
   skipRecurrenceOccurrence: (seriesId: string, occurrenceDate: string) => void;
+  updateRecurrenceWithScope: (
+    taskId: string,
+    scope: 'single' | 'this_and_future' | 'series',
+    patch: Partial<Pick<Task, 'title' | 'startTime' | 'endTime' | 'estimatedMinutes' | 'priority' | 'scheduledDate'>>
+  ) => void;
 
-  // Focus & Reflections
+  // Focus & Timestamp-Recoverable Active Timer & Reflections
   recordFocusSession: (session: Omit<FocusSession, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  startFocusTimer: (opts: {
+    mode: ActiveFocusTimer['mode'];
+    workMinutes: number;
+    breakMinutes: number;
+    taskId?: string | null;
+    taskTitle?: string | null;
+    phase?: ActiveFocusTimer['phase'];
+  }) => void;
+  pauseFocusTimer: () => void;
+  resumeFocusTimer: () => void;
+  resetFocusTimer: () => void;
+  completeFocusTimer: () => void;
   saveReflection: (input: Omit<Reflection, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
 
-  // Money & Budget Categories
+  // Classes & Medications & Reusable Lists
+  createClass: (input: Omit<ClassSchedule, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  updateClass: (id: string, patch: Partial<ClassSchedule>) => void;
+  deleteClass: (id: string) => void;
+  upsertClassException: (input: Omit<ClassException, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+
+  createMedication: (input: Omit<Medication, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  updateMedication: (id: string, patch: Partial<Medication>) => void;
+  deleteMedication: (id: string) => void;
+  logMedicationDose: (medicationId: string, date: string, scheduledTime: string, status: MedicationLog['status'], note?: string) => void;
+
+  createReusableList: (input: Omit<ReusableList, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  updateReusableList: (id: string, patch: Partial<ReusableList>) => void;
+  deleteReusableList: (id: string) => void;
+  toggleReusableListItem: (listId: string, itemId: string) => void;
+  resetReusableListChecks: (listId: string) => void;
+  duplicateReusableList: (listId: string) => void;
+  promoteListItemToTask: (listId: string, itemId: string, scheduledDate?: string | null) => void;
+
+  // Money, Accounts, Subscriptions & Savings Goals
   addMoneyEntry: (entry: Omit<MoneyEntry, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
   updateMoneyEntry: (id: string, patch: Partial<MoneyEntry>) => void;
   deleteMoneyEntry: (id: string) => void;
+  confirmScheduledMoneyEntry: (id: string) => void;
   updateMoneySettings: (patch: Partial<MoneySettings>) => void;
-  addBudgetCategory: (name: string, color: string) => void;
-  updateBudgetCategory: (id: string, patch: { name?: string; color?: string }) => void;
+  addBudgetCategory: (name: string, color: string, monthlyLimit?: number) => void;
+  updateBudgetCategory: (id: string, patch: { name?: string; color?: string; monthlyLimit?: number }) => void;
   deleteBudgetCategory: (id: string) => void;
+
+  createFinancialAccount: (input: Omit<FinancialAccount, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  updateFinancialAccount: (id: string, patch: Partial<FinancialAccount>) => void;
+  deleteFinancialAccount: (id: string) => void;
+
+  createSubscription: (input: Omit<Subscription, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  updateSubscription: (id: string, patch: Partial<Subscription>) => void;
+  deleteSubscription: (id: string) => void;
+
+  createSavingsGoal: (input: Omit<SavingsGoal, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  updateSavingsGoal: (id: string, patch: Partial<SavingsGoal>) => void;
+  deleteSavingsGoal: (id: string) => void;
+
+  // Calendar Sync (ICS & Google Calendar)
+  importIcsEvents: (icsText: string) => { imported: number; skippedDuplicates: number };
+  importGoogleCalendarEvents: (events: GoogleCalendarEventItem[]) => { imported: number; updated: number };
+  exportTasksToGoogleCalendar: (calendarId: string, tasksToExport: Task[]) => Promise<{ exported: number; error?: string }>;
 
   // Preferences & Sync
   updatePreferences: (patch: Partial<UserPreferences>) => void;
@@ -208,7 +340,15 @@ const COLLECTION_KEYS = [
   'reflections',
   'seasons',
   'seasonGoals',
+  'classes',
+  'classExceptions',
+  'medications',
+  'medicationLogs',
+  'reusableLists',
   'moneyEntries',
+  'financialAccounts',
+  'subscriptions',
+  'savingsGoals',
 ] as const;
 
 type CollectionKey = (typeof COLLECTION_KEYS)[number];
@@ -236,6 +376,10 @@ function applyRemoteChangesToStore(prev: DaylineStore, changes: PullChange[], re
     }
     if (ch.entity === 'moneySettings') {
       next = { ...next, moneySettings: ch.payload as unknown as MoneySettings };
+      continue;
+    }
+    if (ch.entity === 'activeFocusTimer') {
+      next = { ...next, activeFocusTimer: ch.payload as unknown as ActiveFocusTimer };
       continue;
     }
     if ((COLLECTION_KEYS as readonly string[]).includes(ch.entity)) {
@@ -290,6 +434,9 @@ function applySnapshotToStore(
   if (snapshot.singletons?.moneySettings) {
     next.moneySettings = snapshot.singletons.moneySettings as MoneySettings;
   }
+  if (snapshot.singletons?.activeFocusTimer) {
+    next.activeFocusTimer = snapshot.singletons.activeFocusTimer as ActiveFocusTimer;
+  }
   if (Array.isArray(snapshot.conflicts)) {
     next.conflicts = snapshot.conflicts;
   }
@@ -312,6 +459,9 @@ function buildFullWorkspaceMutations(
   }
   muts.push(makeMut('moneySettings', 'singleton', 'upsert', store.moneySettings as unknown as Record<string, unknown>, 0, nowIso));
   muts.push(makeMut('preferences', 'singleton', 'upsert', store.preferences as unknown as Record<string, unknown>, 0, nowIso));
+  if (store.activeFocusTimer) {
+    muts.push(makeMut('activeFocusTimer', 'singleton', 'upsert', store.activeFocusTimer as unknown as Record<string, unknown>, 0, nowIso));
+  }
   return muts;
 }
 
@@ -322,10 +472,12 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [legacyClaimAvailable, setLegacyClaimAvailable] = useState(false);
   const [quarantinedRecovery, setQuarantinedRecovery] = useState<QuarantinedRecoveryState | null>(null);
+  const [googlePendingCreate, setGooglePendingCreate] = useState<GooglePendingCreateState | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavTab>('today');
-  const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('launcher');
-  const [settingsTab, setSettingsTab] = useState<'general' | 'insights'>('general');
+  const [plannerSection, setPlannerSection] = useState<PlannerSection>('overview');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('launcher');
+  const [tagsSectionFilter, setTagsSectionFilter] = useState<TagSection>('all');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [quickAddOpen, setQuickAddOpenState] = useState(false);
   const [quickAddDefaults, setQuickAddDefaults] = useState<QuickAddDefaults | null>(null);
@@ -352,10 +504,25 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     setQuickAddOpenState(true);
   }, []);
 
+  const openPlannerSection = useCallback((sec: PlannerSection) => {
+    setPlannerSection(sec);
+    setActiveTab('plan');
+  }, []);
+
+  const openSettingsSection = useCallback((sec: SettingsSection) => {
+    setSettingsSection(sec);
+    setActiveTab('settings');
+  }, []);
+
+  const openPlannerTagsManager = useCallback((section: TagSection = 'all') => {
+    setTagsSectionFilter(section);
+    setSettingsSection('tags');
+    setActiveTab('settings');
+  }, []);
+
   const openInsights = useCallback(() => {
-    setActiveTab('workspace');
-    setWorkspaceSection('settings');
-    setSettingsTab('insights');
+    setSettingsSection('analytics');
+    setActiveTab('settings');
   }, []);
 
   const showToast = useCallback((text: string, canUndo = false) => {
@@ -393,7 +560,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  // Initial Boot: Probe /api/auth/me then load user-scoped IndexedDB cleanly
+  // Initial Boot
   useEffect(() => {
     let mounted = true;
     (async () => {
@@ -412,7 +579,6 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         hlcRef.current = createHlcState(localRes.store.deviceId);
-        // Fetch latest server snapshot on session restore
         const snap = await fetchSnapshotFromServer(null);
         if (!mounted) return;
         if (snap.ok && (snap.seq ?? 0) > 0) {
@@ -524,7 +690,6 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           }));
         }
 
-        // Pull remote delta changes
         const pullRes = await pullFromServer(nextSeq, authToken);
         if (!pullRes.ok) {
           if (explicitManual) {
@@ -568,7 +733,6 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [store, authUser, authToken, mutateStore, showToast]
   );
 
-  // Automatic background outbox sync when authenticated, online & outbox has unsent items
   useEffect(() => {
     if (!store || !authUser) return;
     const unsent = store.outbox.some((m) => m.status === 'local');
@@ -588,7 +752,6 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('online', onOnline);
   }, [authUser, syncNow]);
 
-  // Optional live WebSocket sync notification when running on Cloudflare Workers
   useEffect(() => {
     if (!authUser || typeof window === 'undefined' || !navigator.onLine) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -606,7 +769,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         }
       };
     } catch {
-      // Node dev server ignores WS upgrade cleanly
+      // ignore
     }
     return () => {
       try {
@@ -617,6 +780,69 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authUser?.id]);
 
+  const hydrateAuthenticatedSession = useCallback(
+    async (user: AuthUserInfo, token: string | null, pushGuestIfNew = false) => {
+      const userNs = `user-${user.id}`;
+      const nowIso = new Date().toISOString();
+      setAuthUser(user);
+      setAuthToken(token);
+
+      if (pushGuestIfNew && store) {
+        const baseStore: DaylineStore = { ...store, seq: 0, outbox: [], conflicts: [] };
+        const muts = buildFullWorkspaceMutations(
+          baseStore,
+          (entity, entityId, op, payload, baseVersion, ts) =>
+            makeMutation(baseStore.deviceId, entity, entityId, op, payload, baseVersion, ts),
+          nowIso
+        );
+        const pushRes = await pushOutboxToServer(baseStore.deviceId, muts, token);
+        const syncedStore: DaylineStore = {
+          ...baseStore,
+          seq: pushRes.seq ?? 0,
+          lastSyncedAt: pushRes.ok ? nowIso : null,
+          outbox: pushRes.ok ? [] : muts,
+        };
+        await saveLocalStore(syncedStore, userNs);
+        setStore(syncedStore);
+        return;
+      }
+
+      const localRes = await loadLocalStore(userNs, false);
+      if (localRes.status === 'corrupt') {
+        setQuarantinedRecovery({ rawBackupJson: localRes.rawBackupJson, error: localRes.error });
+        return;
+      }
+
+      const snap = await fetchSnapshotFromServer(token);
+      if (snap.ok && (snap.seq ?? 0) > 0) {
+        const merged = applySnapshotToStore(localRes.store, snap, new Date().toISOString());
+        await saveLocalStore(merged, userNs);
+        setStore(merged);
+      } else if (store && localRes.store.tasks.length === 0) {
+        // First time this user signs in on a fresh server state: preserve local workspace
+        const baseStore: DaylineStore = { ...store, seq: 0, outbox: [], conflicts: [] };
+        const muts = buildFullWorkspaceMutations(
+          baseStore,
+          (entity, entityId, op, payload, baseVersion, ts) =>
+            makeMutation(baseStore.deviceId, entity, entityId, op, payload, baseVersion, ts),
+          nowIso
+        );
+        const pushRes = await pushOutboxToServer(baseStore.deviceId, muts, token);
+        const syncedStore: DaylineStore = {
+          ...baseStore,
+          seq: pushRes.seq ?? 0,
+          lastSyncedAt: pushRes.ok ? nowIso : null,
+          outbox: pushRes.ok ? [] : muts,
+        };
+        await saveLocalStore(syncedStore, userNs);
+        setStore(syncedStore);
+      } else {
+        setStore(localRes.store);
+      }
+    },
+    [store, makeMutation]
+  );
+
   // Auth Account Lifecycle Handlers
   const registerAccount = useCallback(
     async (email: string, password: string, displayName: string): Promise<{ ok: boolean; error?: string }> => {
@@ -625,38 +851,10 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok || !res.user) {
         return { ok: false, error: res.error };
       }
-
-      const token = res.token ?? null;
-      const userNs = `user-${res.user.id}`;
-      const nowIso = new Date().toISOString();
-
-      setAuthUser(res.user);
-      setAuthToken(token);
-
-      // Carry current local workspace into newly registered user namespace and push it to D1
-      const baseStore: DaylineStore = store
-        ? { ...store, seq: 0, outbox: [], conflicts: [] }
-        : ((await loadLocalStore(userNs, true)) as { status: 'ok'; store: DaylineStore }).store;
-
-      const muts = buildFullWorkspaceMutations(
-        baseStore,
-        (entity, entityId, op, payload, baseVersion, ts) =>
-          makeMutation(baseStore.deviceId, entity, entityId, op, payload, baseVersion, ts),
-        nowIso
-      );
-
-      const pushRes = await pushOutboxToServer(baseStore.deviceId, muts, token);
-      const syncedStore: DaylineStore = {
-        ...baseStore,
-        seq: pushRes.seq ?? 0,
-        lastSyncedAt: pushRes.ok ? nowIso : null,
-        outbox: pushRes.ok ? [] : muts,
-      };
-      await saveLocalStore(syncedStore, userNs);
-      setStore(syncedStore);
+      await hydrateAuthenticatedSession(res.user, res.token ?? null, true);
       return { ok: true };
     },
-    [store, makeMutation]
+    [store?.deviceId, hydrateAuthenticatedSession]
   );
 
   const loginAccount = useCallback(
@@ -666,39 +864,83 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok || !res.user) {
         return { ok: false, error: res.error };
       }
-
-      const token = res.token ?? null;
-      const userNs = `user-${res.user.id}`;
-      setAuthUser(res.user);
-      setAuthToken(token);
-
-      const localRes = await loadLocalStore(userNs, false);
-      if (localRes.status === 'corrupt') {
-        setQuarantinedRecovery({ rawBackupJson: localRes.rawBackupJson, error: localRes.error });
-        return { ok: true };
-      }
-
-      const snap = await fetchSnapshotFromServer(token);
-      if (snap.ok && (snap.seq ?? 0) > 0) {
-        const merged = applySnapshotToStore(localRes.store, snap, new Date().toISOString());
-        await saveLocalStore(merged, userNs);
-        setStore(merged);
-      } else {
-        setStore(localRes.store);
-      }
+      await hydrateAuthenticatedSession(res.user, res.token ?? null, false);
       return { ok: true };
     },
-    [store?.deviceId]
+    [store?.deviceId, hydrateAuthenticatedSession]
   );
+
+  const requestEmailOtp = useCallback(async (email: string) => {
+    return startEmailOtp(email);
+  }, []);
+
+  const verifyEmailOtpCode = useCallback(
+    async (email: string, code: string, displayName?: string) => {
+      const deviceId = store?.deviceId ?? getOrCreateDeviceId();
+      const res = await verifyEmailOtp(email, code, deviceId, displayName);
+      if (!res.ok || !res.user) {
+        return { ok: false, error: res.error };
+      }
+      await hydrateAuthenticatedSession(res.user, res.token ?? null, Boolean(res.isNewUser));
+      return { ok: true, isNewUser: res.isNewUser };
+    },
+    [store?.deviceId, hydrateAuthenticatedSession]
+  );
+
+  const signInWithGoogle = useCallback(async (): Promise<{ ok: boolean; requiresConfirmation?: boolean; error?: string }> => {
+    try {
+      const deviceId = store?.deviceId ?? getOrCreateDeviceId();
+      const popupRes = await signInWithGooglePopup(false);
+      const serverRes = await signInWithGoogleServer(popupRes.accessToken, deviceId, false);
+      if (!serverRes.ok) {
+        return { ok: false, error: serverRes.error };
+      }
+      if (serverRes.requiresConfirmation && serverRes.pendingProfile) {
+        setGooglePendingCreate({
+          accessToken: popupRes.accessToken,
+          email: serverRes.pendingProfile.email,
+          displayName: serverRes.pendingProfile.displayName,
+          avatarUrl: serverRes.pendingProfile.avatarUrl,
+        });
+        return { ok: true, requiresConfirmation: true };
+      }
+      if (!serverRes.user) {
+        return { ok: false, error: 'Authentication failed' };
+      }
+      await hydrateAuthenticatedSession(serverRes.user, serverRes.token ?? null, false);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Google Sign-In failed' };
+    }
+  }, [store?.deviceId, hydrateAuthenticatedSession]);
+
+  const confirmGoogleCreateAccount = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!googlePendingCreate) return { ok: false, error: 'No pending Google sign-in.' };
+    const deviceId = store?.deviceId ?? getOrCreateDeviceId();
+    const res = await signInWithGoogleServer(googlePendingCreate.accessToken, deviceId, true);
+    if (!res.ok || !res.user) {
+      return { ok: false, error: res.error };
+    }
+    setGooglePendingCreate(null);
+    await hydrateAuthenticatedSession(res.user, res.token ?? null, true);
+    return { ok: true };
+  }, [googlePendingCreate, store?.deviceId, hydrateAuthenticatedSession]);
+
+  const cancelGoogleCreateAccount = useCallback(() => {
+    setGooglePendingCreate(null);
+    void signOutFirebaseGoogle();
+  }, []);
 
   const logoutAccount = useCallback(async () => {
     const prevNs = authUser ? `user-${authUser.id}` : 'guest';
     await logoutFromServer(authToken);
+    await signOutFirebaseGoogle();
     if (authUser) {
       await clearUserLocalNamespace(prevNs);
     }
     setAuthUser(null);
     setAuthToken(null);
+    setGooglePendingCreate(null);
     undoStackRef.current = [];
     const guestRes = await loadLocalStore('guest', true);
     if (guestRes.status === 'ok') {
@@ -740,21 +982,23 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     showToast(tr.undone);
   }, [showToast]);
 
-  // ---------- Entity Mutations (All Emit Sync Outbox Records) ----------
+  // ---------- Task Mutations ----------
 
   const createTask = useCallback(
     (input: Partial<Task> & { title: string }): Task => {
       const nowIso = new Date().toISOString();
       const maxOrder = (store?.tasks ?? []).reduce((m, t) => Math.max(m, t.sortOrder), 0);
+      const scheduled = input.scheduledDate !== undefined ? input.scheduledDate : todayIso();
       const task: Task = {
         id: input.id ?? `task-${crypto.randomUUID()}`,
         title: input.title.trim(),
-        scheduledDate: input.scheduledDate !== undefined ? input.scheduledDate : todayIso(),
+        scheduledDate: scheduled,
         deadline: input.deadline ?? null,
         planId: input.planId ?? null,
         startTime: input.startTime ?? null,
         endTime: input.endTime ?? null,
         estimatedMinutes: input.estimatedMinutes ?? 30,
+        actualMinutes: input.actualMinutes ?? 0,
         priority: input.priority ?? 'medium',
         isImportant: input.isImportant ?? false,
         isUrgent: input.isUrgent ?? false,
@@ -762,6 +1006,15 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         projectId: input.projectId ?? null,
         notes: input.notes ?? '',
         status: input.status ?? 'pending',
+        kind: input.kind ?? 'task',
+        bucket: input.bucket ?? (scheduled === null ? 'inbox' : 'active'),
+        isHardDeadline: input.isHardDeadline ?? false,
+        blockedByIds: input.blockedByIds ?? [],
+        links: input.links ?? [],
+        attachments: input.attachments ?? [],
+        postponeCount: input.postponeCount ?? 0,
+        scheduleHistory: input.scheduleHistory ?? [],
+        calendarEventId: input.calendarEventId ?? null,
         seriesId: input.seriesId ?? null,
         occurrenceDate: input.occurrenceDate ?? null,
         reminderTime: input.reminderTime ?? null,
@@ -802,6 +1055,28 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         return {
           next: { ...prev, tasks },
           mutations: [makeMutation(prev.deviceId, 'tasks', id, 'upsert', updated, baseVer, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const bulkUpdateTasks = useCallback(
+    (ids: string[], patch: Partial<Task>) => {
+      if (ids.length === 0) return;
+      const targetSet = new Set(ids);
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const tasks = prev.tasks.map((t) => {
+          if (!targetSet.has(t.id)) return t;
+          const u = { ...t, ...patch, version: t.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+          return u;
+        });
+        return {
+          next: { ...prev, tasks },
+          mutations: muts,
+          undoable: true,
         };
       });
     },
@@ -937,8 +1212,167 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  const addTaskDependency = useCallback(
+    (taskId: string, blockerId: string): boolean => {
+      if (!store) return false;
+      if (wouldCreateDependencyCycle(taskId, blockerId, store.tasks)) {
+        const tr = getTranslations(store.preferences.language).context;
+        showToast(tr.dependencyCycleError);
+        return false;
+      }
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const tasks = prev.tasks.map((t) => {
+          if (t.id !== taskId) return t;
+          const existing = t.blockedByIds ?? [];
+          if (existing.includes(blockerId)) return t;
+          const u = { ...t, blockedByIds: [...existing, blockerId], version: t.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, tasks }, mutations: muts };
+      });
+      return true;
+    },
+    [store, mutateStore, makeMutation, showToast]
+  );
+
+  const removeTaskDependency = useCallback(
+    (taskId: string, blockerId: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const tasks = prev.tasks.map((t) => {
+          if (t.id !== taskId) return t;
+          const u = {
+            ...t,
+            blockedByIds: (t.blockedByIds ?? []).filter((id) => id !== blockerId),
+            version: t.version + 1,
+            updatedAt: nowIso,
+          };
+          muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, tasks }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const applyDailyRollover = useCallback(
+    (decisions: Array<{ taskId: string; action: 'today' | 'tomorrow' | 'wont_do' | 'drop_date' }>) => {
+      const today = todayIso();
+      const tomorrow = addDaysIso(today, 1);
+      const map = new Map(decisions.map((d) => [d.taskId, d.action]));
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const tasks = prev.tasks.map((t) => {
+          const action = map.get(t.id);
+          if (!action) return t;
+          let nextTask = t;
+          if (action === 'today') {
+            nextTask = {
+              ...t,
+              scheduledDate: today,
+              postponeCount: (t.postponeCount ?? 0) + 1,
+              scheduleHistory: [
+                ...(t.scheduleHistory ?? []),
+                { at: nowIso, fromDate: t.scheduledDate, toDate: today, reason: 'rollover_today' },
+              ],
+              version: t.version + 1,
+              updatedAt: nowIso,
+            };
+          } else if (action === 'tomorrow') {
+            nextTask = {
+              ...t,
+              scheduledDate: tomorrow,
+              postponeCount: (t.postponeCount ?? 0) + 1,
+              scheduleHistory: [
+                ...(t.scheduleHistory ?? []),
+                { at: nowIso, fromDate: t.scheduledDate, toDate: tomorrow, reason: 'rollover_tomorrow' },
+              ],
+              version: t.version + 1,
+              updatedAt: nowIso,
+            };
+          } else if (action === 'drop_date') {
+            nextTask = {
+              ...t,
+              scheduledDate: null,
+              bucket: 'inbox',
+              startTime: null,
+              endTime: null,
+              postponeCount: (t.postponeCount ?? 0) + 1,
+              scheduleHistory: [
+                ...(t.scheduleHistory ?? []),
+                { at: nowIso, fromDate: t.scheduledDate, toDate: null, reason: 'rollover_inbox' },
+              ],
+              version: t.version + 1,
+              updatedAt: nowIso,
+            };
+          } else if (action === 'wont_do') {
+            nextTask = {
+              ...t,
+              status: 'wont_do',
+              version: t.version + 1,
+              updatedAt: nowIso,
+            };
+          }
+          if (nextTask !== t) {
+            muts.push(makeMutation(prev.deviceId, 'tasks', nextTask.id, 'upsert', nextTask, t.version, nowIso));
+          }
+          return nextTask;
+        });
+
+        const nextPrefs: UserPreferences = { ...prev.preferences, lastRolloverCheckedDate: today };
+        muts.push(makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso));
+
+        return {
+          next: { ...prev, tasks, preferences: nextPrefs },
+          mutations: muts,
+          toastText: getTranslations(prev.preferences.language).context.rolloverApplied,
+          undoable: true,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const applySmartScheduleProposals = useCallback(
+    (proposals: ScheduleProposalItem[], dateIso: string) => {
+      if (proposals.length === 0) return;
+      const byTask = new Map(proposals.map((p) => [p.taskId, p]));
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const tasks = prev.tasks.map((t) => {
+          const prop = byTask.get(t.id);
+          if (!prop || t.protected || t.kind === 'appointment' || t.isHardDeadline || t.status !== 'pending') {
+            return t;
+          }
+          const updated: Task = {
+            ...t,
+            scheduledDate: dateIso,
+            startTime: prop.proposedStartTime,
+            endTime: prop.proposedEndTime,
+            version: t.version + 1,
+            updatedAt: nowIso,
+          };
+          muts.push(makeMutation(prev.deviceId, 'tasks', updated.id, 'upsert', updated, t.version, nowIso));
+          return updated;
+        });
+        return {
+          next: { ...prev, tasks },
+          mutations: muts,
+          toastText: getTranslations(prev.preferences.language).context.smartScheduleApplied(muts.length),
+          undoable: true,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  // ---------- Subtasks ----------
+
   const addSubtask = useCallback(
-    (taskId: string, title: string) => {
+    (taskId: string, title: string, estimatedMinutes = 15) => {
       if (!title.trim()) return;
       mutateStore((prev, nowIso) => {
         const sub: Subtask = {
@@ -946,6 +1380,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           taskId,
           title: title.trim(),
           done: false,
+          estimatedMinutes,
           sortOrder: Date.now(),
           version: 1,
           updatedAt: nowIso,
@@ -955,6 +1390,22 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           next: { ...prev, subtasks: [...prev.subtasks, sub] },
           mutations: [makeMutation(prev.deviceId, 'subtasks', sub.id, 'upsert', sub, 0, nowIso)],
         };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateSubtask = useCallback(
+    (subtaskId: string, patch: Partial<Subtask>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const subtasks = prev.subtasks.map((s) => {
+          if (s.id !== subtaskId) return s;
+          const u = { ...s, ...patch, version: s.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'subtasks', u.id, 'upsert', u, s.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, subtasks }, mutations: muts };
       });
     },
     [mutateStore, makeMutation]
@@ -991,6 +1442,8 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     },
     [mutateStore, makeMutation]
   );
+
+  // ---------- Plans, Projects, Tags, Seasons ----------
 
   const createPlan = useCallback(
     (input: Omit<Plan, 'id' | 'version' | 'updatedAt' | 'deletedAt'>): Plan => {
@@ -1070,20 +1523,31 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   );
 
   const createProject = useCallback(
-    (title: string, lifeAreaId: string | null, deadline: string | null, color = '#6F4D8C') => {
-      if (!title.trim()) return;
-      mutateStore((prev, nowIso) => {
-        const proj: Project = {
-          id: `proj-${crypto.randomUUID()}`,
-          title: title.trim(),
-          lifeAreaId,
-          color,
-          status: 'active',
-          deadline,
-          version: 1,
-          updatedAt: nowIso,
-          deletedAt: null,
-        };
+    (input: Partial<Project> & { title: string }): Project | null => {
+      if (!input.title.trim()) return null;
+      const nowIso = new Date().toISOString();
+      const proj: Project = {
+        id: `proj-${crypto.randomUUID()}`,
+        title: input.title.trim(),
+        description: input.description ?? '',
+        lifeAreaId: input.lifeAreaId ?? null,
+        color: input.color ?? '#142D50',
+        icon: input.icon ?? 'folder',
+        status: input.status ?? 'active',
+        priority: input.priority ?? 'medium',
+        startDate: input.startDate ?? null,
+        deadline: input.deadline ?? null,
+        milestones: input.milestones ?? [],
+        notes: input.notes ?? '',
+        links: input.links ?? [],
+        budgetLimit: input.budgetLimit ?? null,
+        tagIds: input.tagIds ?? [],
+        archivedAt: null,
+        version: 1,
+        updatedAt: nowIso,
+        deletedAt: null,
+      };
+      mutateStore((prev) => {
         const tr = getTranslations(prev.preferences.language).context;
         return {
           next: { ...prev, projects: [...prev.projects, proj] },
@@ -1091,12 +1555,61 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           toastText: tr.projectCreated(proj.title),
         };
       });
+      return proj;
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateProject = useCallback(
+    (id: string, patch: Partial<Project>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const projects = prev.projects.map((p) => {
+          if (p.id !== id) return p;
+          const u = { ...p, ...patch, version: p.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'projects', u.id, 'upsert', u, p.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, projects }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteProject = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const projects = prev.projects.map((p) => {
+          if (p.id !== id) return p;
+          const u = { ...p, deletedAt: nowIso, version: p.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'projects', u.id, 'delete', u, p.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, projects }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const restoreProject = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const projects = prev.projects.map((p) => {
+          if (p.id !== id) return p;
+          const u: Project = { ...p, status: 'active', archivedAt: null, deletedAt: null, version: p.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'projects', u.id, 'restore', u, p.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, projects }, mutations: muts };
+      });
     },
     [mutateStore, makeMutation]
   );
 
   const createTag = useCallback(
-    (name: string, parentId: string | null, color = '#6F4D8C') => {
+    (name: string, parentId: string | null, color = '#142D50', section: TagSection = 'all') => {
       if (!name.trim()) return;
       mutateStore((prev, nowIso) => {
         const tag: Tag = {
@@ -1104,6 +1617,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           name: name.trim(),
           parentId,
           color,
+          section,
           version: 1,
           updatedAt: nowIso,
           deletedAt: null,
@@ -1114,6 +1628,38 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           mutations: [makeMutation(prev.deviceId, 'tags', tag.id, 'upsert', tag, 0, nowIso)],
           toastText: tr.tagCreated(tag.name),
         };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateTag = useCallback(
+    (id: string, patch: Partial<Tag>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const tags = prev.tags.map((tg) => {
+          if (tg.id !== id) return tg;
+          const u = { ...tg, ...patch, version: tg.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'tags', u.id, 'upsert', u, tg.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, tags }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteTag = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const tags = prev.tags.map((tg) => {
+          if (tg.id !== id) return tg;
+          const u = { ...tg, deletedAt: nowIso, version: tg.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'tags', u.id, 'delete', u, tg.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, tags }, mutations: muts, undoable: true };
       });
     },
     [mutateStore, makeMutation]
@@ -1180,6 +1726,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             startTime: null,
             endTime: null,
             estimatedMinutes: item.estimatedMinutes,
+            actualMinutes: 0,
             priority: item.priority,
             isImportant: item.isImportant,
             isUrgent: item.isUrgent,
@@ -1187,6 +1734,15 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             projectId: null,
             notes: tr.templateNote(tpl.title),
             status: 'pending',
+            kind: 'task',
+            bucket: 'active',
+            isHardDeadline: false,
+            blockedByIds: [],
+            links: [],
+            attachments: [],
+            postponeCount: 0,
+            scheduleHistory: [],
+            calendarEventId: null,
             seriesId: null,
             occurrenceDate: null,
             reminderTime: null,
@@ -1206,6 +1762,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
               taskId: tid,
               title: st,
               done: false,
+              estimatedMinutes: 15,
               sortOrder: sidx * 10,
               version: 1,
               updatedAt: nowIso,
@@ -1229,16 +1786,24 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  // ---------- Habits ----------
+
   const createHabit = useCallback(
-    (title: string, frequency: Habit['frequency'], targetPerWeek: number) => {
-      if (!title.trim()) return;
+    (input: Partial<Habit> & { title: string }) => {
+      if (!input.title.trim()) return;
       mutateStore((prev, nowIso) => {
         const h: Habit = {
           id: `hab-${crypto.randomUUID()}`,
-          title: title.trim(),
-          frequency,
-          targetPerWeek,
-          color: '#3D7A5A',
+          title: input.title.trim(),
+          frequency: input.frequency ?? 'daily',
+          targetPerWeek: input.targetPerWeek ?? 7,
+          habitType: input.habitType ?? 'boolean',
+          targetValue: input.targetValue ?? 1,
+          unit: input.unit ?? '',
+          restWeekdays: input.restWeekdays ?? [],
+          tagIds: input.tagIds ?? [],
+          color: input.color ?? '#2F6F5E',
+          archivedAt: null,
           version: 1,
           updatedAt: nowIso,
           deletedAt: null,
@@ -1254,15 +1819,57 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  const updateHabit = useCallback(
+    (id: string, patch: Partial<Habit>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const habits = prev.habits.map((h) => {
+          if (h.id !== id) return h;
+          const u = { ...h, ...patch, version: h.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'habits', u.id, 'upsert', u, h.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, habits }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteHabit = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const habits = prev.habits.map((h) => {
+          if (h.id !== id) return h;
+          const u = { ...h, deletedAt: nowIso, version: h.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'habits', u.id, 'delete', u, h.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, habits }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
   const toggleHabitForDate = useCallback(
     (habitId: string, dateIso: string) => {
       mutateStore((prev, nowIso) => {
         const existing = prev.habitLogs.find((l) => l.habitId === habitId && l.date === dateIso && !l.deletedAt);
+        const habit = prev.habits.find((h) => h.id === habitId);
+        const target = habit?.habitType === 'numeric' ? habit.targetValue : 1;
         if (existing) {
           let updated: HabitLog = existing;
           const habitLogs = prev.habitLogs.map((l) => {
             if (l.id !== existing.id) return l;
-            updated = { ...l, completed: !l.completed, version: l.version + 1, updatedAt: nowIso };
+            const nextCompleted = !l.completed;
+            updated = {
+              ...l,
+              completed: nextCompleted,
+              value: nextCompleted ? target : 0,
+              isRestDay: false,
+              version: l.version + 1,
+              updatedAt: nowIso,
+            };
             return updated;
           });
           return {
@@ -1275,6 +1882,8 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           habitId,
           date: dateIso,
           completed: true,
+          value: target,
+          isRestDay: false,
           version: 1,
           updatedAt: nowIso,
           deletedAt: null,
@@ -1287,6 +1896,97 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     },
     [mutateStore, makeMutation]
   );
+
+  const logHabitNumericValue = useCallback(
+    (habitId: string, dateIso: string, value: number) => {
+      mutateStore((prev, nowIso) => {
+        const habit = prev.habits.find((h) => h.id === habitId);
+        const target = Math.max(1, habit?.targetValue ?? 1);
+        const safeVal = Math.max(0, value);
+        const completed = safeVal >= target;
+        const existing = prev.habitLogs.find((l) => l.habitId === habitId && l.date === dateIso && !l.deletedAt);
+        if (existing) {
+          let updated: HabitLog = existing;
+          const habitLogs = prev.habitLogs.map((l) => {
+            if (l.id !== existing.id) return l;
+            updated = {
+              ...l,
+              value: safeVal,
+              completed,
+              isRestDay: false,
+              version: l.version + 1,
+              updatedAt: nowIso,
+            };
+            return updated;
+          });
+          return {
+            next: { ...prev, habitLogs },
+            mutations: [makeMutation(prev.deviceId, 'habitLogs', existing.id, 'upsert', updated, existing.version, nowIso)],
+          };
+        }
+        const created: HabitLog = {
+          id: `hlog-${habitId}-${dateIso}`,
+          habitId,
+          date: dateIso,
+          completed,
+          value: safeVal,
+          isRestDay: false,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, habitLogs: [...prev.habitLogs, created] },
+          mutations: [makeMutation(prev.deviceId, 'habitLogs', created.id, 'upsert', created, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const toggleHabitRestDay = useCallback(
+    (habitId: string, dateIso: string) => {
+      mutateStore((prev, nowIso) => {
+        const existing = prev.habitLogs.find((l) => l.habitId === habitId && l.date === dateIso && !l.deletedAt);
+        if (existing) {
+          let updated: HabitLog = existing;
+          const habitLogs = prev.habitLogs.map((l) => {
+            if (l.id !== existing.id) return l;
+            updated = {
+              ...l,
+              isRestDay: !l.isRestDay,
+              completed: false,
+              version: l.version + 1,
+              updatedAt: nowIso,
+            };
+            return updated;
+          });
+          return {
+            next: { ...prev, habitLogs },
+            mutations: [makeMutation(prev.deviceId, 'habitLogs', existing.id, 'upsert', updated, existing.version, nowIso)],
+          };
+        }
+        const created: HabitLog = {
+          id: `hlog-${habitId}-${dateIso}`,
+          habitId,
+          date: dateIso,
+          completed: false,
+          value: 0,
+          isRestDay: true,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, habitLogs: [...prev.habitLogs, created] },
+          mutations: [makeMutation(prev.deviceId, 'habitLogs', created.id, 'upsert', created, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  // ---------- Recurrence ----------
 
   const createRecurrenceSeries = useCallback(
     (input: Omit<RecurrenceSeries, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
@@ -1363,6 +2063,63 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  const updateRecurrenceWithScope = useCallback(
+    (
+      taskId: string,
+      scope: 'single' | 'this_and_future' | 'series',
+      patch: Partial<Pick<Task, 'title' | 'startTime' | 'endTime' | 'estimatedMinutes' | 'priority' | 'scheduledDate'>>
+    ) => {
+      mutateStore((prev, nowIso) => {
+        const target = prev.tasks.find((t) => t.id === taskId);
+        if (!target) return { next: prev };
+        const muts: OutboxMutation[] = [];
+
+        if (scope === 'single' || !target.seriesId) {
+          const tasks = prev.tasks.map((t) => {
+            if (t.id !== taskId) return t;
+            const u = { ...t, ...patch, version: t.version + 1, updatedAt: nowIso };
+            muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+            return u;
+          });
+          return { next: { ...prev, tasks }, mutations: muts };
+        }
+
+        const pivotDate = target.occurrenceDate ?? target.scheduledDate ?? todayIso();
+        const tasks = prev.tasks.map((t) => {
+          if (t.seriesId !== target.seriesId || t.deletedAt) return t;
+          const occDate = t.occurrenceDate ?? t.scheduledDate ?? '';
+          if (scope === 'this_and_future' && occDate < pivotDate) return t;
+          const { scheduledDate: _ignoreDate, ...restPatch } = patch;
+          const applyPatch = t.id === taskId ? patch : restPatch;
+          const u = { ...t, ...applyPatch, version: t.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+          return u;
+        });
+
+        const recurrenceSeries = prev.recurrenceSeries.map((s) => {
+          if (s.id !== target.seriesId) return s;
+          const u: RecurrenceSeries = {
+            ...s,
+            title: patch.title ?? s.title,
+            startTime: patch.startTime !== undefined ? patch.startTime : s.startTime,
+            endTime: patch.endTime !== undefined ? patch.endTime : s.endTime,
+            estimatedMinutes: patch.estimatedMinutes ?? s.estimatedMinutes,
+            priority: patch.priority ?? s.priority,
+            version: s.version + 1,
+            updatedAt: nowIso,
+          };
+          muts.push(makeMutation(prev.deviceId, 'recurrenceSeries', u.id, 'upsert', u, s.version, nowIso));
+          return u;
+        });
+
+        return { next: { ...prev, tasks, recurrenceSeries }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  // ---------- Focus & Active Timestamp-Recoverable Timer & Reflections ----------
+
   const recordFocusSession = useCallback(
     (session: Omit<FocusSession, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
       mutateStore((prev, nowIso) => {
@@ -1374,15 +2131,207 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           updatedAt: nowIso,
           deletedAt: null,
         };
+        const muts: OutboxMutation[] = [
+          makeMutation(prev.deviceId, 'focusSessions', foc.id, 'upsert', foc, 0, nowIso),
+        ];
+        const tasks = prev.tasks.map((t) => {
+          if (session.taskId && t.id === session.taskId) {
+            const u = {
+              ...t,
+              actualMinutes: (t.actualMinutes ?? 0) + session.durationMinutes,
+              version: t.version + 1,
+              updatedAt: nowIso,
+            };
+            muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+            return u;
+          }
+          return t;
+        });
         return {
-          next: { ...prev, focusSessions: [foc, ...prev.focusSessions] },
-          mutations: [makeMutation(prev.deviceId, 'focusSessions', foc.id, 'upsert', foc, 0, nowIso)],
+          next: { ...prev, focusSessions: [foc, ...prev.focusSessions], tasks },
+          mutations: muts,
           toastText: tr.focusLogged(session.durationMinutes),
         };
       });
     },
     [mutateStore, makeMutation]
   );
+
+  const startFocusTimer = useCallback(
+    (opts: {
+      mode: ActiveFocusTimer['mode'];
+      workMinutes: number;
+      breakMinutes: number;
+      taskId?: string | null;
+      taskTitle?: string | null;
+      phase?: ActiveFocusTimer['phase'];
+    }) => {
+      mutateStore((prev, nowIso) => {
+        const phase = opts.phase ?? 'work';
+        const durationSec = (phase === 'work' ? opts.workMinutes : opts.breakMinutes) * 60;
+        const targetEndAt =
+          opts.mode === 'continuous'
+            ? null
+            : new Date(Date.now() + durationSec * 1000).toISOString();
+        const timer: ActiveFocusTimer = {
+          id: 'singleton',
+          mode: opts.mode,
+          status: 'running',
+          phase,
+          taskId: opts.taskId ?? null,
+          taskTitle: opts.taskTitle ?? null,
+          workMinutes: opts.workMinutes,
+          breakMinutes: opts.breakMinutes,
+          startedAt: nowIso,
+          accumulatedElapsedSeconds: 0,
+          targetEndAt,
+          cycleCount: prev.activeFocusTimer?.cycleCount ?? 0,
+          updatedAt: nowIso,
+        };
+        return {
+          next: { ...prev, activeFocusTimer: timer },
+          mutations: [makeMutation(prev.deviceId, 'activeFocusTimer', 'singleton', 'upsert', timer, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const pauseFocusTimer = useCallback(() => {
+    mutateStore((prev, nowIso) => {
+      const cur = prev.activeFocusTimer;
+      if (!cur || cur.status !== 'running' || !cur.startedAt) return { next: prev };
+      const deltaSec = Math.max(0, Math.floor((Date.now() - new Date(cur.startedAt).getTime()) / 1000));
+      const timer: ActiveFocusTimer = {
+        ...cur,
+        status: 'paused',
+        startedAt: null,
+        targetEndAt: null,
+        accumulatedElapsedSeconds: cur.accumulatedElapsedSeconds + deltaSec,
+        updatedAt: nowIso,
+      };
+      return {
+        next: { ...prev, activeFocusTimer: timer },
+        mutations: [makeMutation(prev.deviceId, 'activeFocusTimer', 'singleton', 'upsert', timer, 1, nowIso)],
+      };
+    });
+  }, [mutateStore, makeMutation]);
+
+  const resumeFocusTimer = useCallback(() => {
+    mutateStore((prev, nowIso) => {
+      const cur = prev.activeFocusTimer;
+      if (!cur || cur.status !== 'paused') return { next: prev };
+      const totalSec = (cur.phase === 'work' ? cur.workMinutes : cur.breakMinutes) * 60;
+      const remSec = Math.max(1, totalSec - cur.accumulatedElapsedSeconds);
+      const timer: ActiveFocusTimer = {
+        ...cur,
+        status: 'running',
+        startedAt: nowIso,
+        targetEndAt: cur.mode === 'continuous' ? null : new Date(Date.now() + remSec * 1000).toISOString(),
+        updatedAt: nowIso,
+      };
+      return {
+        next: { ...prev, activeFocusTimer: timer },
+        mutations: [makeMutation(prev.deviceId, 'activeFocusTimer', 'singleton', 'upsert', timer, 1, nowIso)],
+      };
+    });
+  }, [mutateStore, makeMutation]);
+
+  const resetFocusTimer = useCallback(() => {
+    mutateStore((prev, nowIso) => {
+      const cur = prev.activeFocusTimer;
+      const timer: ActiveFocusTimer = {
+        id: 'singleton',
+        mode: cur?.mode ?? 'standard',
+        status: 'idle',
+        phase: 'work',
+        taskId: cur?.taskId ?? null,
+        taskTitle: cur?.taskTitle ?? null,
+        workMinutes: cur?.workMinutes ?? prev.preferences.defaultFocusWorkMinutes,
+        breakMinutes: cur?.breakMinutes ?? prev.preferences.defaultFocusBreakMinutes,
+        startedAt: null,
+        accumulatedElapsedSeconds: 0,
+        targetEndAt: null,
+        cycleCount: cur?.cycleCount ?? 0,
+        updatedAt: nowIso,
+      };
+      return {
+        next: { ...prev, activeFocusTimer: timer },
+        mutations: [makeMutation(prev.deviceId, 'activeFocusTimer', 'singleton', 'upsert', timer, 1, nowIso)],
+      };
+    });
+  }, [mutateStore, makeMutation]);
+
+  const completeFocusTimer = useCallback(() => {
+    mutateStore((prev, nowIso) => {
+      const cur = prev.activeFocusTimer;
+      const tr = getTranslations(prev.preferences.language).context;
+      const elapsedSec =
+        cur && cur.status === 'running' && cur.startedAt
+          ? cur.accumulatedElapsedSeconds + Math.max(0, Math.floor((Date.now() - new Date(cur.startedAt).getTime()) / 1000))
+          : cur?.accumulatedElapsedSeconds ?? 0;
+      const loggedMin = Math.max(1, Math.round(elapsedSec / 60) || (cur?.workMinutes ?? 25));
+
+      const foc: FocusSession = {
+        id: `foc-${crypto.randomUUID()}`,
+        taskId: cur?.taskId ?? null,
+        taskTitle: cur?.taskTitle ?? null,
+        durationMinutes: loggedMin,
+        startedAt: cur?.startedAt ?? nowIso,
+        endedAt: nowIso,
+        completed: true,
+        version: 1,
+        updatedAt: nowIso,
+        deletedAt: null,
+      };
+
+      const muts: OutboxMutation[] = [
+        makeMutation(prev.deviceId, 'focusSessions', foc.id, 'upsert', foc, 0, nowIso),
+      ];
+
+      const tasks = prev.tasks.map((t) => {
+        if (cur?.taskId && t.id === cur.taskId) {
+          const u = {
+            ...t,
+            actualMinutes: (t.actualMinutes ?? 0) + loggedMin,
+            version: t.version + 1,
+            updatedAt: nowIso,
+          };
+          muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+          return u;
+        }
+        return t;
+      });
+
+      const nextTimer: ActiveFocusTimer = {
+        id: 'singleton',
+        mode: cur?.mode ?? 'standard',
+        status: 'idle',
+        phase: cur?.phase === 'work' ? 'short_break' : 'work',
+        taskId: cur?.taskId ?? null,
+        taskTitle: cur?.taskTitle ?? null,
+        workMinutes: cur?.workMinutes ?? prev.preferences.defaultFocusWorkMinutes,
+        breakMinutes: cur?.breakMinutes ?? prev.preferences.defaultFocusBreakMinutes,
+        startedAt: null,
+        accumulatedElapsedSeconds: 0,
+        targetEndAt: null,
+        cycleCount: (cur?.cycleCount ?? 0) + (cur?.phase === 'work' ? 1 : 0),
+        updatedAt: nowIso,
+      };
+      muts.push(makeMutation(prev.deviceId, 'activeFocusTimer', 'singleton', 'upsert', nextTimer, 1, nowIso));
+
+      return {
+        next: {
+          ...prev,
+          focusSessions: [foc, ...prev.focusSessions],
+          tasks,
+          activeFocusTimer: nextTimer,
+        },
+        mutations: muts,
+        toastText: tr.focusLogged(loggedMin),
+      };
+    });
+  }, [mutateStore, makeMutation]);
 
   const saveReflection = useCallback(
     (input: Omit<Reflection, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
@@ -1420,6 +2369,382 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     },
     [mutateStore, makeMutation]
   );
+
+  // ---------- Classes, Medications, Reusable Lists ----------
+
+  const createClass = useCallback(
+    (input: Omit<ClassSchedule, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
+      mutateStore((prev, nowIso) => {
+        const cls: ClassSchedule = {
+          ...input,
+          id: `cls-${crypto.randomUUID()}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, classes: [...prev.classes, cls] },
+          mutations: [makeMutation(prev.deviceId, 'classes', cls.id, 'upsert', cls, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateClass = useCallback(
+    (id: string, patch: Partial<ClassSchedule>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const classes = prev.classes.map((c) => {
+          if (c.id !== id) return c;
+          const u = { ...c, ...patch, version: c.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'classes', u.id, 'upsert', u, c.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, classes }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteClass = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const classes = prev.classes.map((c) => {
+          if (c.id !== id) return c;
+          const u = { ...c, deletedAt: nowIso, version: c.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'classes', u.id, 'delete', u, c.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, classes }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const upsertClassException = useCallback(
+    (input: Omit<ClassException, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
+      mutateStore((prev, nowIso) => {
+        const existing = prev.classExceptions.find(
+          (ex) => ex.classId === input.classId && ex.date === input.date && !ex.deletedAt
+        );
+        if (existing) {
+          let updated: ClassException = existing;
+          const classExceptions = prev.classExceptions.map((ex) => {
+            if (ex.id !== existing.id) return ex;
+            updated = { ...ex, ...input, version: ex.version + 1, updatedAt: nowIso };
+            return updated;
+          });
+          return {
+            next: { ...prev, classExceptions },
+            mutations: [makeMutation(prev.deviceId, 'classExceptions', existing.id, 'upsert', updated, existing.version, nowIso)],
+          };
+        }
+        const created: ClassException = {
+          ...input,
+          id: `cex-${crypto.randomUUID()}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, classExceptions: [...prev.classExceptions, created] },
+          mutations: [makeMutation(prev.deviceId, 'classExceptions', created.id, 'upsert', created, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const createMedication = useCallback(
+    (input: Omit<Medication, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
+      mutateStore((prev, nowIso) => {
+        const med: Medication = {
+          ...input,
+          id: `med-${crypto.randomUUID()}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, medications: [...prev.medications, med] },
+          mutations: [makeMutation(prev.deviceId, 'medications', med.id, 'upsert', med, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateMedication = useCallback(
+    (id: string, patch: Partial<Medication>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const medications = prev.medications.map((m) => {
+          if (m.id !== id) return m;
+          const u = { ...m, ...patch, version: m.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'medications', u.id, 'upsert', u, m.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, medications }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteMedication = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const medications = prev.medications.map((m) => {
+          if (m.id !== id) return m;
+          const u = { ...m, deletedAt: nowIso, version: m.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'medications', u.id, 'delete', u, m.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, medications }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const logMedicationDose = useCallback(
+    (medicationId: string, date: string, scheduledTime: string, status: MedicationLog['status'], note = '') => {
+      mutateStore((prev, nowIso) => {
+        const existing = prev.medicationLogs.find(
+          (l) => l.medicationId === medicationId && l.date === date && l.scheduledTime === scheduledTime && !l.deletedAt
+        );
+        if (existing) {
+          let updated: MedicationLog = existing;
+          const medicationLogs = prev.medicationLogs.map((l) => {
+            if (l.id !== existing.id) return l;
+            updated = {
+              ...l,
+              status,
+              loggedAt: nowIso,
+              note,
+              version: l.version + 1,
+              updatedAt: nowIso,
+            };
+            return updated;
+          });
+          return {
+            next: { ...prev, medicationLogs },
+            mutations: [makeMutation(prev.deviceId, 'medicationLogs', existing.id, 'upsert', updated, existing.version, nowIso)],
+          };
+        }
+        const created: MedicationLog = {
+          id: `mlog-${medicationId}-${date}-${scheduledTime.replace(':', '')}`,
+          medicationId,
+          date,
+          scheduledTime,
+          status,
+          loggedAt: nowIso,
+          note,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, medicationLogs: [...prev.medicationLogs, created] },
+          mutations: [makeMutation(prev.deviceId, 'medicationLogs', created.id, 'upsert', created, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const createReusableList = useCallback(
+    (input: Omit<ReusableList, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
+      mutateStore((prev, nowIso) => {
+        const list: ReusableList = {
+          ...input,
+          id: `list-${crypto.randomUUID()}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, reusableLists: [...prev.reusableLists, list] },
+          mutations: [makeMutation(prev.deviceId, 'reusableLists', list.id, 'upsert', list, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateReusableList = useCallback(
+    (id: string, patch: Partial<ReusableList>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const reusableLists = prev.reusableLists.map((l) => {
+          if (l.id !== id) return l;
+          const u = { ...l, ...patch, version: l.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'reusableLists', u.id, 'upsert', u, l.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, reusableLists }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteReusableList = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const reusableLists = prev.reusableLists.map((l) => {
+          if (l.id !== id) return l;
+          const u = { ...l, deletedAt: nowIso, version: l.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'reusableLists', u.id, 'delete', u, l.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, reusableLists }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const toggleReusableListItem = useCallback(
+    (listId: string, itemId: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const reusableLists = prev.reusableLists.map((l) => {
+          if (l.id !== listId) return l;
+          const u: ReusableList = {
+            ...l,
+            items: l.items.map((it) => (it.id === itemId ? { ...it, checked: !it.checked } : it)),
+            version: l.version + 1,
+            updatedAt: nowIso,
+          };
+          muts.push(makeMutation(prev.deviceId, 'reusableLists', u.id, 'upsert', u, l.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, reusableLists }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const resetReusableListChecks = useCallback(
+    (listId: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const reusableLists = prev.reusableLists.map((l) => {
+          if (l.id !== listId) return l;
+          const u: ReusableList = {
+            ...l,
+            items: l.items.map((it) => ({ ...it, checked: false })),
+            version: l.version + 1,
+            updatedAt: nowIso,
+          };
+          muts.push(makeMutation(prev.deviceId, 'reusableLists', u.id, 'upsert', u, l.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, reusableLists }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const duplicateReusableList = useCallback(
+    (listId: string) => {
+      mutateStore((prev, nowIso) => {
+        const src = prev.reusableLists.find((l) => l.id === listId && !l.deletedAt);
+        if (!src) return { next: prev };
+        const copy: ReusableList = {
+          ...src,
+          id: `list-${crypto.randomUUID()}`,
+          title: `${src.title} (Copy)`,
+          items: src.items.map((it) => ({
+            ...it,
+            id: `litem-${crypto.randomUUID().slice(0, 8)}`,
+            checked: false,
+            promotedTaskId: null,
+          })),
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, reusableLists: [...prev.reusableLists, copy] },
+          mutations: [makeMutation(prev.deviceId, 'reusableLists', copy.id, 'upsert', copy, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const promoteListItemToTask = useCallback(
+    (listId: string, itemId: string, scheduledDate: string | null = todayIso()) => {
+      mutateStore((prev, nowIso) => {
+        const list = prev.reusableLists.find((l) => l.id === listId && !l.deletedAt);
+        const item = list?.items.find((it) => it.id === itemId);
+        if (!list || !item) return { next: prev };
+
+        const task: Task = {
+          id: `task-${crypto.randomUUID()}`,
+          title: item.title,
+          scheduledDate,
+          deadline: null,
+          planId: null,
+          startTime: null,
+          endTime: null,
+          estimatedMinutes: 20,
+          actualMinutes: 0,
+          priority: 'medium',
+          isImportant: false,
+          isUrgent: false,
+          isMainThree: false,
+          projectId: null,
+          notes: `From list: ${list.title}`,
+          status: 'pending',
+          kind: 'task',
+          bucket: scheduledDate ? 'active' : 'inbox',
+          isHardDeadline: false,
+          blockedByIds: [],
+          links: [],
+          attachments: [],
+          postponeCount: 0,
+          scheduleHistory: [],
+          calendarEventId: null,
+          seriesId: null,
+          occurrenceDate: null,
+          reminderTime: null,
+          protected: false,
+          sortOrder: Date.now(),
+          tagIds: [],
+          archivedAt: null,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+
+        const updatedList: ReusableList = {
+          ...list,
+          items: list.items.map((it) => (it.id === itemId ? { ...it, promotedTaskId: task.id } : it)),
+          version: list.version + 1,
+          updatedAt: nowIso,
+        };
+        const reusableLists = prev.reusableLists.map((l) => (l.id === list.id ? updatedList : l));
+        return {
+          next: {
+            ...prev,
+            tasks: [task, ...prev.tasks],
+            reusableLists,
+          },
+          mutations: [
+            makeMutation(prev.deviceId, 'tasks', task.id, 'upsert', task, 0, nowIso),
+            makeMutation(prev.deviceId, 'reusableLists', updatedList.id, 'upsert', updatedList, list.version, nowIso),
+          ],
+          toastText: getTranslations(prev.preferences.language).context.taskCreated(task.title),
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  // ---------- Finance, Accounts, Subscriptions & Savings Goals ----------
 
   const addMoneyEntry = useCallback(
     (entry: Omit<MoneyEntry, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
@@ -1487,6 +2812,33 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  const confirmScheduledMoneyEntry = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const moneyEntries = prev.moneyEntries.map((m) => {
+          if (m.id !== id) return m;
+          const u: MoneyEntry = {
+            ...m,
+            kind: 'fixed',
+            confirmed: true,
+            date: todayIso(),
+            version: m.version + 1,
+            updatedAt: nowIso,
+          };
+          muts.push(makeMutation(prev.deviceId, 'moneyEntries', u.id, 'upsert', u, m.version, nowIso));
+          return u;
+        });
+        return {
+          next: { ...prev, moneyEntries },
+          mutations: muts,
+          toastText: getTranslations(prev.preferences.language).context.moneyRecorded,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
   const updateMoneySettings = useCallback(
     (patch: Partial<MoneySettings>) => {
       mutateStore((prev, nowIso) => {
@@ -1501,7 +2853,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   );
 
   const addBudgetCategory = useCallback(
-    (name: string, color: string) => {
+    (name: string, color: string, monthlyLimit = 0) => {
       const trimmed = name.trim();
       if (!trimmed) return;
       mutateStore((prev, nowIso) => {
@@ -1511,7 +2863,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         }
         const nextSettings: MoneySettings = {
           ...prev.moneySettings,
-          categories: [...existing, { id: `bcat-${crypto.randomUUID().slice(0, 8)}`, name: trimmed, color }],
+          categories: [...existing, { id: `bcat-${crypto.randomUUID().slice(0, 8)}`, name: trimmed, color, monthlyLimit }],
         };
         return {
           next: { ...prev, moneySettings: nextSettings },
@@ -1523,7 +2875,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateBudgetCategory = useCallback(
-    (id: string, patch: { name?: string; color?: string }) => {
+    (id: string, patch: { name?: string; color?: string; monthlyLimit?: number }) => {
       mutateStore((prev, nowIso) => {
         const nextSettings: MoneySettings = {
           ...prev.moneySettings,
@@ -1553,6 +2905,353 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     },
     [mutateStore, makeMutation]
   );
+
+  const createFinancialAccount = useCallback(
+    (input: Omit<FinancialAccount, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
+      mutateStore((prev, nowIso) => {
+        const acc: FinancialAccount = {
+          ...input,
+          id: `acc-${crypto.randomUUID()}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, financialAccounts: [...prev.financialAccounts, acc] },
+          mutations: [makeMutation(prev.deviceId, 'financialAccounts', acc.id, 'upsert', acc, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateFinancialAccount = useCallback(
+    (id: string, patch: Partial<FinancialAccount>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const financialAccounts = prev.financialAccounts.map((a) => {
+          if (a.id !== id) return a;
+          const u = { ...a, ...patch, version: a.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'financialAccounts', u.id, 'upsert', u, a.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, financialAccounts }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteFinancialAccount = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const financialAccounts = prev.financialAccounts.map((a) => {
+          if (a.id !== id) return a;
+          const u = { ...a, deletedAt: nowIso, version: a.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'financialAccounts', u.id, 'delete', u, a.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, financialAccounts }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const createSubscription = useCallback(
+    (input: Omit<Subscription, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
+      mutateStore((prev, nowIso) => {
+        const sub: Subscription = {
+          ...input,
+          id: `subsc-${crypto.randomUUID()}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, subscriptions: [...prev.subscriptions, sub] },
+          mutations: [makeMutation(prev.deviceId, 'subscriptions', sub.id, 'upsert', sub, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateSubscription = useCallback(
+    (id: string, patch: Partial<Subscription>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const subscriptions = prev.subscriptions.map((s) => {
+          if (s.id !== id) return s;
+          const u = { ...s, ...patch, version: s.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'subscriptions', u.id, 'upsert', u, s.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, subscriptions }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteSubscription = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const subscriptions = prev.subscriptions.map((s) => {
+          if (s.id !== id) return s;
+          const u = { ...s, deletedAt: nowIso, version: s.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'subscriptions', u.id, 'delete', u, s.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, subscriptions }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const createSavingsGoal = useCallback(
+    (input: Omit<SavingsGoal, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
+      mutateStore((prev, nowIso) => {
+        const goal: SavingsGoal = {
+          ...input,
+          id: `sgoal-${crypto.randomUUID()}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, savingsGoals: [...prev.savingsGoals, goal] },
+          mutations: [makeMutation(prev.deviceId, 'savingsGoals', goal.id, 'upsert', goal, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateSavingsGoal = useCallback(
+    (id: string, patch: Partial<SavingsGoal>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const savingsGoals = prev.savingsGoals.map((g) => {
+          if (g.id !== id) return g;
+          const u = { ...g, ...patch, version: g.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'savingsGoals', u.id, 'upsert', u, g.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, savingsGoals }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteSavingsGoal = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const savingsGoals = prev.savingsGoals.map((g) => {
+          if (g.id !== id) return g;
+          const u = { ...g, deletedAt: nowIso, version: g.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'savingsGoals', u.id, 'delete', u, g.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, savingsGoals }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  // ---------- Calendar Sync (ICS & Google Calendar) ----------
+
+  const importIcsEvents = useCallback(
+    (icsText: string): { imported: number; skippedDuplicates: number } => {
+      const parsed = parseICSFileToEvents(icsText);
+      let imported = 0;
+      let skippedDuplicates = 0;
+
+      mutateStore((prev, nowIso) => {
+        const existingUids = new Set(prev.tasks.map((t) => t.calendarEventId).filter(Boolean));
+        const additions: Task[] = [];
+        const muts: OutboxMutation[] = [];
+        for (const ev of parsed) {
+          if (existingUids.has(ev.uid)) {
+            skippedDuplicates += 1;
+            continue;
+          }
+          imported += 1;
+          existingUids.add(ev.uid);
+          const task: Task = {
+            id: `task-${crypto.randomUUID()}`,
+            title: ev.title,
+            scheduledDate: ev.scheduledDate,
+            deadline: null,
+            planId: null,
+            startTime: ev.startTime,
+            endTime: ev.endTime,
+            estimatedMinutes: 60,
+            actualMinutes: 0,
+            priority: 'medium',
+            isImportant: false,
+            isUrgent: false,
+            isMainThree: false,
+            projectId: null,
+            notes: ev.notes,
+            status: 'pending',
+            kind: 'appointment',
+            bucket: 'active',
+            isHardDeadline: false,
+            blockedByIds: [],
+            links: [],
+            attachments: [],
+            postponeCount: 0,
+            scheduleHistory: [],
+            calendarEventId: ev.uid,
+            seriesId: null,
+            occurrenceDate: null,
+            reminderTime: null,
+            protected: true,
+            sortOrder: Date.now() + imported * 10,
+            tagIds: [],
+            archivedAt: null,
+            version: 1,
+            updatedAt: nowIso,
+            deletedAt: null,
+          };
+          additions.push(task);
+          muts.push(makeMutation(prev.deviceId, 'tasks', task.id, 'upsert', task, 0, nowIso));
+        }
+        return {
+          next: { ...prev, tasks: [...additions, ...prev.tasks] },
+          mutations: muts,
+          toastText: getTranslations(prev.preferences.language).context.icsImported(imported),
+        };
+      });
+
+      return { imported, skippedDuplicates };
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const importGoogleCalendarEvents = useCallback(
+    (events: GoogleCalendarEventItem[]): { imported: number; updated: number } => {
+      let imported = 0;
+      let updated = 0;
+      mutateStore((prev, nowIso) => {
+        const existingByCalId = new Map<string, Task>();
+        for (const t of prev.tasks) {
+          if (t.calendarEventId && !t.deletedAt) existingByCalId.set(t.calendarEventId, t);
+        }
+
+        const muts: OutboxMutation[] = [];
+        let nextTasks = [...prev.tasks];
+
+        for (const ev of events) {
+          const existing = existingByCalId.get(ev.id);
+          if (existing) {
+            updated += 1;
+            const u: Task = {
+              ...existing,
+              title: ev.summary,
+              scheduledDate: ev.scheduledDate,
+              startTime: ev.startTime,
+              endTime: ev.endTime,
+              notes: ev.description ?? existing.notes,
+              version: existing.version + 1,
+              updatedAt: nowIso,
+            };
+            nextTasks = nextTasks.map((t) => (t.id === u.id ? u : t));
+            muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, existing.version, nowIso));
+          } else {
+            imported += 1;
+            const task: Task = {
+              id: `task-${crypto.randomUUID()}`,
+              title: ev.summary,
+              scheduledDate: ev.scheduledDate,
+              deadline: null,
+              planId: null,
+              startTime: ev.startTime,
+              endTime: ev.endTime,
+              estimatedMinutes: 60,
+              actualMinutes: 0,
+              priority: 'medium',
+              isImportant: false,
+              isUrgent: false,
+              isMainThree: false,
+              projectId: null,
+              notes: ev.description ?? '',
+              status: 'pending',
+              kind: 'appointment',
+              bucket: 'active',
+              isHardDeadline: false,
+              blockedByIds: [],
+              links: [],
+              attachments: [],
+              postponeCount: 0,
+              scheduleHistory: [],
+              calendarEventId: ev.id,
+              seriesId: null,
+              occurrenceDate: null,
+              reminderTime: null,
+              protected: true,
+              sortOrder: Date.now() + imported * 10,
+              tagIds: [],
+              archivedAt: null,
+              version: 1,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            nextTasks = [task, ...nextTasks];
+            muts.push(makeMutation(prev.deviceId, 'tasks', task.id, 'upsert', task, 0, nowIso));
+          }
+        }
+
+        return {
+          next: { ...prev, tasks: nextTasks },
+          mutations: muts,
+          toastText: getTranslations(prev.preferences.language).context.googleCalSynced(imported + updated),
+        };
+      });
+      return { imported, updated };
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const exportTasksToGoogleCalendar = useCallback(
+    async (calendarId: string, tasksToExport: Task[]): Promise<{ exported: number; error?: string }> => {
+      try {
+        let exported = 0;
+        const updates: Array<{ taskId: string; eventId: string }> = [];
+        for (const t of tasksToExport) {
+          if (!t.scheduledDate || t.deletedAt || t.archivedAt) continue;
+          const res = await pushTaskToGoogleCalendar(calendarId, t);
+          updates.push({ taskId: t.id, eventId: res.eventId });
+          exported += 1;
+        }
+        if (updates.length > 0) {
+          const map = new Map(updates.map((u) => [u.taskId, u.eventId]));
+          mutateStore((prev, nowIso) => {
+            const muts: OutboxMutation[] = [];
+            const tasks = prev.tasks.map((t) => {
+              const evId = map.get(t.id);
+              if (!evId || t.calendarEventId === evId) return t;
+              const u = { ...t, calendarEventId: evId, version: t.version + 1, updatedAt: nowIso };
+              muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+              return u;
+            });
+            return {
+              next: { ...prev, tasks },
+              mutations: muts,
+              toastText: getTranslations(prev.preferences.language).context.googleCalSynced(exported),
+            };
+          });
+        }
+        return { exported };
+      } catch (err) {
+        return { exported: 0, error: err instanceof Error ? err.message : 'Google Calendar export failed' };
+      }
+    },
+    [mutateStore, makeMutation]
+  );
+
+  // ---------- Preferences & Sync ----------
 
   const updatePreferences = useCallback(
     (patch: Partial<UserPreferences>) => {
@@ -1680,7 +3379,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
 
         if (item.action === 'schedule_task' && item.targetTaskId) {
           const target = nextTasks.find((t) => t.id === item.targetTaskId);
-          if (target && !target.protected && target.status === 'pending') {
+          if (target && !target.protected && target.kind !== 'appointment' && !target.isHardDeadline && target.status === 'pending') {
             const updated: Task = {
               ...target,
               scheduledDate: item.scheduledDate ?? target.scheduledDate ?? todayIso(),
@@ -1699,6 +3398,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             taskId: item.targetTaskId,
             title: item.title,
             done: false,
+            estimatedMinutes: 15,
             sortOrder: Date.now(),
             version: 1,
             updatedAt: nowIso,
@@ -1707,15 +3407,17 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           nextSubtasks = [...nextSubtasks, sub];
           newMutations.push(makeMutation(prev.deviceId, 'subtasks', sub.id, 'upsert', sub, 0, nowIso));
         } else {
+          const scheduled = item.scheduledDate ?? todayIso();
           const task: Task = {
             id: `task-${crypto.randomUUID()}`,
             title: item.title,
-            scheduledDate: item.scheduledDate ?? todayIso(),
+            scheduledDate: scheduled,
             deadline: null,
             planId: null,
             startTime: item.startTime ?? null,
             endTime: item.endTime ?? null,
             estimatedMinutes: item.estimatedMinutes ?? 30,
+            actualMinutes: 0,
             priority: item.priority ?? 'medium',
             isImportant: item.priority === 'high' || item.priority === 'urgent',
             isUrgent: item.priority === 'urgent',
@@ -1723,6 +3425,15 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             projectId: null,
             notes: tr.aiNotePrefix(item.reason),
             status: 'pending',
+            kind: 'task',
+            bucket: 'active',
+            isHardDeadline: false,
+            blockedByIds: [],
+            links: [],
+            attachments: [],
+            postponeCount: 0,
+            scheduleHistory: [],
+            calendarEventId: null,
             seriesId: null,
             occurrenceDate: null,
             reminderTime: null,
@@ -1771,6 +3482,8 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     },
     [mutateStore]
   );
+
+  // ---------- Backup & v30 Migration ----------
 
   const exportBackupJson = useCallback(() => {
     if (!store) return '{}';
@@ -1895,6 +3608,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             startTime: null,
             endTime: null,
             estimatedMinutes: lt.estimatedMinutes ?? 30,
+            actualMinutes: 0,
             priority,
             isImportant: priority === 'high' || priority === 'urgent',
             isUrgent: priority === 'urgent',
@@ -1902,6 +3616,15 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             projectId: null,
             notes: lt.notes ?? '',
             status,
+            kind: 'task',
+            bucket: lt.date ? 'active' : 'inbox',
+            isHardDeadline: false,
+            blockedByIds: [],
+            links: [],
+            attachments: [],
+            postponeCount: 0,
+            scheduleHistory: [],
+            calendarEventId: null,
             seriesId: null,
             occurrenceDate: null,
             reminderTime: null,
@@ -1924,6 +3647,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
               taskId: tid,
               title: st.title,
               done: Boolean(st.done),
+              estimatedMinutes: 15,
               sortOrder: sidx * 10,
               version: 1,
               updatedAt: nowIso,
@@ -1940,10 +3664,20 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             const proj: Project = {
               id: `proj-${crypto.randomUUID()}`,
               title: p.title,
+              description: '',
               lifeAreaId: null,
-              color: p.color ?? '#6F4D8C',
+              color: p.color ?? '#142D50',
+              icon: 'folder',
               status: 'active',
+              priority: 'medium',
+              startDate: null,
               deadline: null,
+              milestones: [],
+              notes: '',
+              links: [],
+              budgetLimit: null,
+              tagIds: [],
+              archivedAt: null,
               version: 1,
               updatedAt: nowIso,
               deletedAt: null,
@@ -1960,7 +3694,13 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
               title: h.title,
               frequency: 'daily',
               targetPerWeek: 7,
-              color: '#3D7A5A',
+              habitType: 'boolean',
+              targetValue: 1,
+              unit: '',
+              restWeekdays: [],
+              tagIds: [],
+              color: '#2F6F5E',
+              archivedAt: null,
               version: 1,
               updatedAt: nowIso,
               deletedAt: null,
@@ -1977,6 +3717,14 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             amount: Math.round(Math.abs(m.amount)),
             category: 'v30 Migration',
             date: m.date ?? todayIso(),
+            dueDate: null,
+            confirmed: true,
+            accountId: null,
+            toAccountId: null,
+            projectId: null,
+            tagIds: [],
+            receiptDataUrl: null,
+            receiptName: null,
             recurringMonthly: false,
             version: 1,
             updatedAt: nowIso,
@@ -2034,12 +3782,18 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       authToken,
       legacyClaimAvailable,
       quarantinedRecovery,
+      googlePendingCreate,
       activeTab,
       setActiveTab,
-      workspaceSection,
-      setWorkspaceSection,
-      settingsTab,
-      setSettingsTab,
+      plannerSection,
+      setPlannerSection,
+      settingsSection,
+      setSettingsSection,
+      tagsSectionFilter,
+      setTagsSectionFilter,
+      openPlannerSection,
+      openSettingsSection,
+      openPlannerTagsManager,
       openInsights,
       selectedTaskId,
       setSelectedTaskId,
@@ -2056,41 +3810,95 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       undoLast,
       loginAccount,
       registerAccount,
+      requestEmailOtp,
+      verifyEmailOtpCode,
+      signInWithGoogle,
+      confirmGoogleCreateAccount,
+      cancelGoogleCreateAccount,
       logoutAccount,
       claimLegacyWorkspace,
       saveCloudBackup,
       resetCorruptWorkspace,
       createTask,
       updateTask,
+      bulkUpdateTasks,
       setTaskStatus,
       softDeleteTask,
       restoreTask,
       archiveTask,
       moveTaskOrder,
+      addTaskDependency,
+      removeTaskDependency,
+      applyDailyRollover,
+      applySmartScheduleProposals,
       addSubtask,
+      updateSubtask,
       toggleSubtask,
       deleteSubtask,
       createPlan,
       updatePlan,
       deletePlan,
       createProject,
+      updateProject,
+      deleteProject,
+      restoreProject,
       createTag,
+      updateTag,
+      deleteTag,
       createSeasonGoal,
       incrementSeasonGoal,
       applyTemplateToDay,
       createHabit,
+      updateHabit,
+      deleteHabit,
       toggleHabitForDate,
+      logHabitNumericValue,
+      toggleHabitRestDay,
       createRecurrenceSeries,
       skipRecurrenceOccurrence,
+      updateRecurrenceWithScope,
       recordFocusSession,
+      startFocusTimer,
+      pauseFocusTimer,
+      resumeFocusTimer,
+      resetFocusTimer,
+      completeFocusTimer,
       saveReflection,
+      createClass,
+      updateClass,
+      deleteClass,
+      upsertClassException,
+      createMedication,
+      updateMedication,
+      deleteMedication,
+      logMedicationDose,
+      createReusableList,
+      updateReusableList,
+      deleteReusableList,
+      toggleReusableListItem,
+      resetReusableListChecks,
+      duplicateReusableList,
+      promoteListItemToTask,
       addMoneyEntry,
       updateMoneyEntry,
       deleteMoneyEntry,
+      confirmScheduledMoneyEntry,
       updateMoneySettings,
       addBudgetCategory,
       updateBudgetCategory,
       deleteBudgetCategory,
+      createFinancialAccount,
+      updateFinancialAccount,
+      deleteFinancialAccount,
+      createSubscription,
+      updateSubscription,
+      deleteSubscription,
+      createSavingsGoal,
+      updateSavingsGoal,
+      deleteSavingsGoal,
+      importIcsEvents,
+      importGoogleCalendarEvents,
+      exportTasksToGoogleCalendar,
       updatePreferences,
       syncNow,
       resolveConflict,
@@ -2111,9 +3919,14 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       authToken,
       legacyClaimAvailable,
       quarantinedRecovery,
+      googlePendingCreate,
       activeTab,
-      workspaceSection,
-      settingsTab,
+      plannerSection,
+      settingsSection,
+      tagsSectionFilter,
+      openPlannerSection,
+      openSettingsSection,
+      openPlannerTagsManager,
       openInsights,
       selectedTaskId,
       quickAddOpen,
@@ -2127,41 +3940,95 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       undoLast,
       loginAccount,
       registerAccount,
+      requestEmailOtp,
+      verifyEmailOtpCode,
+      signInWithGoogle,
+      confirmGoogleCreateAccount,
+      cancelGoogleCreateAccount,
       logoutAccount,
       claimLegacyWorkspace,
       saveCloudBackup,
       resetCorruptWorkspace,
       createTask,
       updateTask,
+      bulkUpdateTasks,
       setTaskStatus,
       softDeleteTask,
       restoreTask,
       archiveTask,
       moveTaskOrder,
+      addTaskDependency,
+      removeTaskDependency,
+      applyDailyRollover,
+      applySmartScheduleProposals,
       addSubtask,
+      updateSubtask,
       toggleSubtask,
       deleteSubtask,
       createPlan,
       updatePlan,
       deletePlan,
       createProject,
+      updateProject,
+      deleteProject,
+      restoreProject,
       createTag,
+      updateTag,
+      deleteTag,
       createSeasonGoal,
       incrementSeasonGoal,
       applyTemplateToDay,
       createHabit,
+      updateHabit,
+      deleteHabit,
       toggleHabitForDate,
+      logHabitNumericValue,
+      toggleHabitRestDay,
       createRecurrenceSeries,
       skipRecurrenceOccurrence,
+      updateRecurrenceWithScope,
       recordFocusSession,
+      startFocusTimer,
+      pauseFocusTimer,
+      resumeFocusTimer,
+      resetFocusTimer,
+      completeFocusTimer,
       saveReflection,
+      createClass,
+      updateClass,
+      deleteClass,
+      upsertClassException,
+      createMedication,
+      updateMedication,
+      deleteMedication,
+      logMedicationDose,
+      createReusableList,
+      updateReusableList,
+      deleteReusableList,
+      toggleReusableListItem,
+      resetReusableListChecks,
+      duplicateReusableList,
+      promoteListItemToTask,
       addMoneyEntry,
       updateMoneyEntry,
       deleteMoneyEntry,
+      confirmScheduledMoneyEntry,
       updateMoneySettings,
       addBudgetCategory,
       updateBudgetCategory,
       deleteBudgetCategory,
+      createFinancialAccount,
+      updateFinancialAccount,
+      deleteFinancialAccount,
+      createSubscription,
+      updateSubscription,
+      deleteSubscription,
+      createSavingsGoal,
+      updateSavingsGoal,
+      deleteSavingsGoal,
+      importIcsEvents,
+      importGoogleCalendarEvents,
+      exportTasksToGoogleCalendar,
       updatePreferences,
       syncNow,
       resolveConflict,

@@ -156,7 +156,16 @@ export async function loadLocalStore(namespace = 'guest', seedOnMissing = true):
     seeded.reflections = [];
     seeded.seasons = [];
     seeded.seasonGoals = [];
+    seeded.classes = [];
+    seeded.classExceptions = [];
+    seeded.medications = [];
+    seeded.medicationLogs = [];
+    seeded.reusableLists = [];
     seeded.moneyEntries = [];
+    seeded.financialAccounts = [];
+    seeded.subscriptions = [];
+    seeded.savingsGoals = [];
+    seeded.activeFocusTimer = null;
     seeded.aiDrafts = [];
     seeded.outbox = [];
     seeded.conflicts = [];
@@ -276,6 +285,91 @@ export async function registerWithPassword(
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       return { ok: false, error: data.error || `HTTP ${res.status}` };
+    }
+    return { ok: true, user: data.user, token: data.token };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function startEmailOtp(
+  email: string
+): Promise<{ ok: boolean; delivery?: string; devCode?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/auth/email/start', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildHeaders(null, true),
+      body: JSON.stringify({ email }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: data.error || `HTTP ${res.status}` };
+    }
+    return { ok: true, delivery: data.delivery, devCode: data.devCode };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function verifyEmailOtp(
+  email: string,
+  code: string,
+  deviceId: string,
+  displayName?: string,
+  deviceName = 'Web Browser'
+): Promise<{ ok: boolean; user?: AuthUserInfo; token?: string; isNewUser?: boolean; error?: string }> {
+  try {
+    const res = await fetch('/api/auth/email/verify', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildHeaders(null, true),
+      body: JSON.stringify({ email, code, deviceId, displayName, deviceName }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: data.error || `HTTP ${res.status}` };
+    }
+    return { ok: true, user: data.user, token: data.token, isNewUser: Boolean(data.isNewUser) };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function signInWithGoogleServer(
+  googleAccessToken: string,
+  deviceId: string,
+  confirmCreate = false,
+  deviceName = 'Web Browser'
+): Promise<{
+  ok: boolean;
+  requiresConfirmation?: boolean;
+  pendingProfile?: { email: string; displayName: string; avatarUrl?: string | null };
+  user?: AuthUserInfo;
+  token?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/auth/google', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildHeaders(null, true),
+      body: JSON.stringify({ googleAccessToken, deviceId, confirmCreate, deviceName }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: data.error || `HTTP ${res.status}` };
+    }
+    if (data.requiresConfirmation) {
+      return {
+        ok: true,
+        requiresConfirmation: true,
+        pendingProfile: {
+          email: data.email,
+          displayName: data.displayName,
+          avatarUrl: data.avatarUrl ?? null,
+        },
+      };
     }
     return { ok: true, user: data.user, token: data.token };
   } catch (err) {

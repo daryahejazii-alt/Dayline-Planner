@@ -4,50 +4,52 @@
 @layer base {
   :root {
     color-scheme: light;
-    --dl-bg: #F8FAFD;
+    --dl-bg: #F7F8FA;
     --dl-surface: #FFFFFF;
-    --dl-surface-muted: #F2F5FA;
-    --dl-surface-subtle: #FAFBFD;
-    --dl-border: #E4EAF2;
-    --dl-border-soft: #ECEFF5;
-    --dl-border-input: #D8E0EB;
-    --dl-ink: #342A3D;
-    --dl-ink-muted: #64596E;
-    --dl-ink-subtle: #8D8298;
-    --dl-primary: #6F4D8C;
-    --dl-primary-hover: #5D3E78;
-    --dl-primary-soft: #E9DFF3;
-    --dl-primary-soft-ink: #4C2F66;
-    --dl-primary-text: #5D3E78;
-    --dl-blue-soft: #E8EEF8;
-    --dl-sage-soft: #E2EBE0;
-    --dl-peach-soft: #F2E1DA;
-    --dl-danger: #A94429;
-    --dl-success: #3D7A5A;
+    --dl-surface-muted: #EEF2F7;
+    --dl-surface-subtle: #F9FAFC;
+    --dl-border: #E1E7F0;
+    --dl-border-soft: #EBF0F7;
+    --dl-border-input: #CBD5E4;
+    --dl-ink: #172231;
+    --dl-ink-muted: #526278;
+    --dl-ink-subtle: #78879D;
+    --dl-primary: #142D50;
+    --dl-primary-hover: #27466B;
+    --dl-primary-soft: #E9EFF6;
+    --dl-primary-soft-ink: #142D50;
+    --dl-primary-text: #27466B;
+    --dl-blue-soft: #E9EFF6;
+    --dl-sage-soft: #E2EFEA;
+    --dl-peach-soft: #F7E9E3;
+    --dl-danger: #B3402A;
+    --dl-success: #2D7A67;
+    --dl-warning: #B4693E;
   }
 
   html.dark {
     color-scheme: dark;
-    --dl-bg: #121016;
-    --dl-surface: #1B1722;
-    --dl-surface-muted: #241F2E;
-    --dl-surface-subtle: #16131C;
-    --dl-border: #30293D;
-    --dl-border-soft: #272133;
-    --dl-border-input: #3B334B;
-    --dl-ink: #F2EDF7;
-    --dl-ink-muted: #B6ACC2;
-    --dl-ink-subtle: #9489A3;
-    --dl-primary: #7B549E;
-    --dl-primary-hover: #6D488E;
-    --dl-primary-soft: #2E233D;
-    --dl-primary-soft-ink: #DEC9F2;
-    --dl-primary-text: #C9B0E3;
-    --dl-blue-soft: #1E283A;
-    --dl-sage-soft: #1B2C24;
-    --dl-peach-soft: #33201C;
+    --dl-bg: #0B121E;
+    --dl-surface: #131E30;
+    --dl-surface-muted: #1B2A42;
+    --dl-surface-subtle: #0F1827;
+    --dl-border: #253652;
+    --dl-border-soft: #1D2C44;
+    --dl-border-input: #2F4466;
+    --dl-ink: #F1F5FB;
+    --dl-ink-muted: #A9B8CE;
+    --dl-ink-subtle: #7D90AC;
+    --dl-primary: #3A649B;
+    --dl-primary-hover: #4A77B2;
+    --dl-primary-soft: #1B2D47;
+    --dl-primary-soft-ink: #DCE8F7;
+    --dl-primary-text: #9CC0EE;
+    --dl-blue-soft: #18273E;
+    --dl-sage-soft: #17302A;
+    --dl-peach-soft: #36201B;
     --dl-danger: #F09B85;
-    --dl-success: #79C29B;
+    --dl-success: #6FD1B6;
+    --dl-warning: #E5A675;
   }
 
   html {
@@ -86,6 +88,26 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  aside,
+  nav,
+  button,
+  .no-print {
+    display: none !important;
+  }
+  body,
+  main {
+    background: #FFFFFF !important;
+    color: #172231 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+  .print-only-block {
+    display: block !important;
   }
 }
 

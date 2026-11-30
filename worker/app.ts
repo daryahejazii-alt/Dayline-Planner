@@ -6,14 +6,17 @@ import { computeSha256Checksum } from '../src/core/syncEngine';
 import { wrapCloudflareD1 } from './db/d1Adapter';
 import {
   claimLegacyHubState,
+  createEmailOtp,
   createSession,
   createUser,
   findUserByEmail,
+  findUserByGoogleSub,
   getAIDraftFromDb,
   getAuthContextByTokenHash,
   getFullSnapshot,
   getProtectedAndDoneTaskIds,
   getSyncChangesSince,
+  linkGoogleSubToUser,
   listUserBackups,
   listUserDevices,
   processSyncPush,
@@ -23,6 +26,7 @@ import {
   saveAIDraftInDb,
   softDeleteDevice,
   upsertDevice,
+  verifyEmailOtpRecord,
 } from './db/repository';
 import {
   checkRateLimit,
@@ -122,6 +126,26 @@ const LoginSchema = z.object({
   turnstileToken: z.string().optional(),
 });
 
+const EmailOtpStartSchema = z.object({
+  email: z.string().email().max(180),
+  turnstileToken: z.string().optional(),
+});
+
+const EmailOtpVerifySchema = z.object({
+  email: z.string().email().max(180),
+  code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit verification code.'),
+  displayName: z.string().min(1).max(80).optional(),
+  deviceId: z.string().min(1).max(80).optional(),
+  deviceName: z.string().min(1).max(80).optional(),
+});
+
+const GoogleAuthSchema = z.object({
+  googleAccessToken: z.string().min(10).max(4096),
+  confirmCreate: z.boolean().default(false),
+  deviceId: z.string().min(1).max(80).optional(),
+  deviceName: z.string().min(1).max(80).optional(),
+});
+
 const SyncPushRequestSchema = z.object({
   deviceId: z.string().min(1).max(80),
   mutations: z.array(OutboxMutationSchema).max(200),
@@ -142,6 +166,16 @@ const AIPlanRequestSchema = z.object({
   energyLevel: z.number().int().min(1).max(5).default(3),
   goalPrompt: z.string().max(1500).optional(),
   language: z.enum(['en', 'fa']).default('en'),
+  protectedBlocks: z
+    .array(
+      z.object({
+        label: z.string(),
+        startTime: z.string(),
+        endTime: z.string(),
+        domain: z.string().optional(),
+      })
+    )
+    .optional(),
   tasks: z.array(
     z.object({
       id: z.string(),
@@ -152,6 +186,8 @@ const AIPlanRequestSchema = z.object({
       priority: z.string(),
       status: z.string(),
       protected: z.boolean(),
+      kind: z.string().optional(),
+      isHardDeadline: z.boolean().optional(),
     })
   ),
 });
@@ -332,6 +368,257 @@ export function createDaylineApp() {
       userId: user.id,
       deviceId: resolvedDeviceId,
       name: deviceName ?? 'Web Browser',
+      platform: 'web',
+      nowIso,
+    });
+
+    const rawToken = generateOpaqueToken(32);
+    const tokenHash = await sha256Hex(rawToken);
+    const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+    await createSession(db, {
+      id: `ses-${crypto.randomUUID()}`,
+      userId: user.id,
+      tokenHash,
+      deviceId: resolvedDeviceId,
+      expiresAt,
+      nowIso,
+    });
+
+    c.header('Set-Cookie', buildSessionCookie(c.req.url, rawToken, Math.floor(SESSION_TTL_MS / 1000)));
+    return c.json({
+      user: {
+        id: user.id,
+        email: user.email,
+        displayName: user.display_name,
+        role: user.role,
+      },
+      deviceId: resolvedDeviceId,
+      token: rawToken,
+    });
+  });
+
+  app.post('/api/auth/email/start', async (c) => {
+    const clientIp = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? 'local';
+    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `auth-otp-start:${clientIp}`, 10, 60);
+    if (!rl.allowed) {
+      return c.json({ error: 'Too many code requests. Please wait a minute.' }, 429);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = EmailOtpStartSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Valid email address is required.' }, 400);
+    }
+
+    const turnstile = await verifyTurnstileIfConfigured(parsed.data.turnstileToken, c.env.TURNSTILE_SECRET_KEY, clientIp);
+    if (!turnstile.ok) {
+      return c.json({ error: turnstile.error ?? 'Bot check failed.' }, 400);
+    }
+
+    const bytes = new Uint32Array(1);
+    crypto.getRandomValues(bytes);
+    const code = String((bytes[0] % 900000) + 100000);
+    const normEmail = parsed.data.email.trim().toLowerCase();
+    const codeHash = await sha256Hex(`${normEmail}:${code}:${c.env.AUTH_SECRET ?? 'dayline-otp'}`);
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+    await createEmailOtp(c.get('db'), {
+      id: `otp-${crypto.randomUUID()}`,
+      email: normEmail,
+      codeHash,
+      expiresAt,
+      nowIso,
+    });
+
+    if (c.env.RESEND_API_KEY) {
+      try {
+        await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${c.env.RESEND_API_KEY}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: c.env.RESEND_FROM_EMAIL || 'Dayline <noreply@dayline.app>',
+            to: [normEmail],
+            subject: 'Your Dayline verification code',
+            text: `Your Dayline 6-digit verification code is ${code}. It expires in 10 minutes.`,
+          }),
+        });
+        return c.json({ ok: true, delivery: 'email' });
+      } catch {
+        return c.json({ error: 'Could not deliver verification email.' }, 502);
+      }
+    }
+
+    const appEnv = c.env.APP_ENV ?? 'development';
+    if (appEnv === 'development' || appEnv === 'test') {
+      return c.json({ ok: true, delivery: 'dev_preview', devCode: code });
+    }
+    return c.json({ error: 'Email delivery service is not configured on the server.' }, 503);
+  });
+
+  app.post('/api/auth/email/verify', async (c) => {
+    const clientIp = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? 'local';
+    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `auth-otp-verify:${clientIp}`, 20, 60);
+    if (!rl.allowed) {
+      return c.json({ error: 'Too many verification attempts. Please wait a minute.' }, 429);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = EmailOtpVerifySchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? 'Valid email and 6-digit code are required.' }, 400);
+    }
+
+    const normEmail = parsed.data.email.trim().toLowerCase();
+    const codeHash = await sha256Hex(`${normEmail}:${parsed.data.code}:${c.env.AUTH_SECRET ?? 'dayline-otp'}`);
+    const nowIso = new Date().toISOString();
+    const db = c.get('db');
+
+    const check = await verifyEmailOtpRecord(db, { email: normEmail, codeHash, nowIso });
+    if (!check.ok) {
+      return c.json({ error: check.error ?? 'Invalid code.' }, 401);
+    }
+
+    let user = await findUserByEmail(db, normEmail);
+    let isNewUser = false;
+    if (!user) {
+      isNewUser = true;
+      const newId = `usr-${crypto.randomUUID()}`;
+      await createUser(db, {
+        id: newId,
+        email: normEmail,
+        passwordHash: '!oauth-otp-only',
+        displayName: parsed.data.displayName?.trim() || normEmail.split('@')[0],
+        emailVerifiedAt: nowIso,
+        nowIso,
+      });
+      user = await findUserByEmail(db, normEmail);
+    }
+    if (!user) {
+      return c.json({ error: 'Could not initialize user account.' }, 500);
+    }
+
+    const resolvedDeviceId = parsed.data.deviceId ?? `web-${crypto.randomUUID().slice(0, 8)}`;
+    await upsertDevice(db, {
+      userId: user.id,
+      deviceId: resolvedDeviceId,
+      name: parsed.data.deviceName ?? 'Web Browser',
+      platform: 'web',
+      nowIso,
+    });
+
+    const rawToken = generateOpaqueToken(32);
+    const tokenHash = await sha256Hex(rawToken);
+    const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+    await createSession(db, {
+      id: `ses-${crypto.randomUUID()}`,
+      userId: user.id,
+      tokenHash,
+      deviceId: resolvedDeviceId,
+      expiresAt,
+      nowIso,
+    });
+
+    c.header('Set-Cookie', buildSessionCookie(c.req.url, rawToken, Math.floor(SESSION_TTL_MS / 1000)));
+    return c.json({
+      isNewUser,
+      user: {
+        id: user.id,
+        email: user.email,
+        displayName: user.display_name,
+        role: user.role,
+      },
+      deviceId: resolvedDeviceId,
+      token: rawToken,
+    });
+  });
+
+  app.post('/api/auth/google', async (c) => {
+    const clientIp = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? 'local';
+    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `auth-google:${clientIp}`, 25, 60);
+    if (!rl.allowed) {
+      return c.json({ error: 'Too many Google Sign-In requests.' }, 429);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = GoogleAuthSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Valid Google access token is required.' }, 400);
+    }
+
+    let profile: { sub: string; email: string; email_verified?: boolean; name?: string; picture?: string } | null = null;
+    if (c.env.VERIFY_GOOGLE_TOKEN) {
+      profile = await c.env.VERIFY_GOOGLE_TOKEN(parsed.data.googleAccessToken);
+    } else {
+      const resp = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${parsed.data.googleAccessToken}` },
+      });
+      if (resp.ok) {
+        profile = (await resp.json()) as {
+          sub: string;
+          email: string;
+          email_verified?: boolean;
+          name?: string;
+          picture?: string;
+        };
+      }
+    }
+
+    if (!profile?.sub || !profile?.email || profile.email_verified === false) {
+      return c.json({ error: 'Could not verify a confirmed Google email account.' }, 401);
+    }
+
+    const db = c.get('db');
+    const nowIso = new Date().toISOString();
+    const normEmail = profile.email.trim().toLowerCase();
+
+    let user = await findUserByGoogleSub(db, profile.sub);
+    if (!user) {
+      const existingByEmail = await findUserByEmail(db, normEmail);
+      if (existingByEmail) {
+        await linkGoogleSubToUser(db, {
+          userId: existingByEmail.id,
+          googleSub: profile.sub,
+          avatarUrl: profile.picture ?? null,
+          nowIso,
+        });
+        user = await findUserByEmail(db, normEmail);
+      } else {
+        if (!parsed.data.confirmCreate) {
+          return c.json({
+            requiresConfirmation: true,
+            email: normEmail,
+            displayName: profile.name?.trim() || normEmail.split('@')[0],
+            avatarUrl: profile.picture ?? null,
+          });
+        }
+        const newId = `usr-${crypto.randomUUID()}`;
+        await createUser(db, {
+          id: newId,
+          email: normEmail,
+          passwordHash: '!oauth-otp-only',
+          displayName: profile.name?.trim() || normEmail.split('@')[0],
+          googleSub: profile.sub,
+          avatarUrl: profile.picture ?? null,
+          emailVerifiedAt: nowIso,
+          nowIso,
+        });
+        user = await findUserByEmail(db, normEmail);
+      }
+    }
+
+    if (!user) {
+      return c.json({ error: 'Could not resolve user account.' }, 500);
+    }
+
+    const resolvedDeviceId = parsed.data.deviceId ?? `web-${crypto.randomUUID().slice(0, 8)}`;
+    await upsertDevice(db, {
+      userId: user.id,
+      deviceId: resolvedDeviceId,
+      name: parsed.data.deviceName ?? 'Web Browser',
       platform: 'web',
       nowIso,
     });
@@ -653,7 +940,7 @@ export function createDaylineApp() {
       return c.json({ error: 'Invalid AI plan request payload.' }, 400);
     }
 
-    const { todayIso, capacityMinutes, energyLevel, goalPrompt, language, tasks } = parsed.data;
+    const { todayIso, capacityMinutes, energyLevel, goalPrompt, language, tasks, protectedBlocks } = parsed.data;
     const promptHasPersian = Boolean(goalPrompt && /[\u0600-\u06FF]/.test(goalPrompt));
     const isFa = language === 'fa' || promptHasPersian;
 
@@ -673,11 +960,12 @@ export function createDaylineApp() {
     const dbProtectedIds = await getProtectedAndDoneTaskIds(c.get('db'), authOrResp.userId);
     const protectedIds = new Set<string>(dbProtectedIds);
     for (const t of tasks) {
-      if (t.protected || t.status !== 'pending') {
+      if (t.protected || t.status !== 'pending' || t.kind === 'appointment' || t.isHardDeadline) {
         protectedIds.add(t.id);
       }
     }
     const editablePendingTasks = tasks.filter((t) => t.status === 'pending' && !protectedIds.has(t.id));
+    const immutableSummary = (protectedBlocks ?? []).slice(0, 20);
 
     const gatewayUrl = c.env.AI_GATEWAY_BASE_URL && isSafeHttpUrl(c.env.AI_GATEWAY_BASE_URL)
       ? c.env.AI_GATEWAY_BASE_URL
@@ -700,6 +988,9 @@ export function createDaylineApp() {
 سطح انرژی کاربر (۱ تا ۵): ${energyLevel}
 درخواست کاربر: ${goalPrompt || 'چیدمان بهینه کارهای امروز و پیشنهاد کارهای کمکی برای پیشبرد اهداف'}
 
+بازه های غیرقابل تغییر (کلاس‌ها، داروها، قرارها و کارهای قفل‌شده - هرگز روی این ساعت‌ها زمان‌بندی نکنید):
+${JSON.stringify(immutableSummary, null, 2)}
+
 فهرست کارهای در انتظار قابل زمان‌بندی (فقط همین موارد را زمان‌بندی کنید؛ کارهای قفل‌شده در فهرست نیستند):
 ${JSON.stringify(editablePendingTasks.slice(0, 25), null, 2)}
 
@@ -714,6 +1005,9 @@ Today's date (ISO): ${todayIso}
 Daily time capacity: ${capacityMinutes} minutes
 User energy level (1-5): ${energyLevel}
 User goal / constraint: ${goalPrompt || 'Organize today optimally and suggest helpful next tasks to move goals forward'}
+
+Immutable blocks (classes, medications, fixed appointments, locked items — NEVER schedule over these times):
+${JSON.stringify(immutableSummary, null, 2)}
 
 Editable pending tasks (only schedule items from this list; protected and finished tasks are excluded):
 ${JSON.stringify(editablePendingTasks.slice(0, 25), null, 2)}

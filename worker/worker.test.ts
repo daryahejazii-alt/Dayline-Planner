@@ -3,19 +3,38 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
 import { createDaylineApp, type WorkerEnv } from './app';
-import { createNodeSqliteD1Adapter } from './db/nodeSqliteAdapter';
+import { createNodeSqliteD1Adapter, loadMigrationsFromDir } from './db/nodeSqliteAdapter';
 import { createInitialSeedStore } from '../src/data/seed';
 
-const SCHEMA_SQL = fs.readFileSync(path.resolve(process.cwd(), 'migrations', '0001_init.sql'), 'utf-8');
+const MIGRATIONS = loadMigrationsFromDir(path.resolve(process.cwd(), 'migrations'));
 
 function createTestEnv(legacyHubJson?: string) {
-  const { db, close } = createNodeSqliteD1Adapter(':memory:', SCHEMA_SQL);
+  const { db, close } = createNodeSqliteD1Adapter(':memory:', MIGRATIONS);
   const app = createDaylineApp();
   const env = {
     DB_LIKE: db,
     LEGACY_HUB_STATE_JSON: legacyHubJson,
     APP_ENV: 'test',
     SOFT_DELETE_RETENTION_DAYS: '30',
+    VERIFY_GOOGLE_TOKEN: async (tok: string) => {
+      if (tok === 'valid-google-token-new') {
+        return {
+          sub: 'g-sub-new-1',
+          email: 'newgoogle@dayline.test',
+          email_verified: true,
+          name: 'Google Tester',
+        };
+      }
+      if (tok === 'valid-google-token-existing') {
+        return {
+          sub: 'g-sub-existing-1',
+          email: 'otpuser@dayline.test',
+          email_verified: true,
+          name: 'Linked User',
+        };
+      }
+      return null;
+    },
   } as unknown as WorkerEnv;
   return { app, db, env, close };
 }
@@ -387,3 +406,108 @@ test('Idempotency, invalid payload non-ack, conflict recording, cursorExpired, a
     close();
   }
 });
+
+test('Email OTP flow, Google OAuth explicit create/link flow, and v2.0 synced entities', async () => {
+  const { app, env, close } = createTestEnv();
+  try {
+    // 1. Email OTP start + verify creates account cleanly
+    const startOtp = await reqJson(app, env, '/api/auth/email/start', {
+      method: 'POST',
+      body: { email: 'otpuser@dayline.test' },
+    });
+    assert.equal(startOtp.status, 200);
+    assert.match(String(startOtp.data.devCode), /^\d{6}$/);
+
+    const verifyRes = await reqJson(app, env, '/api/auth/email/verify', {
+      method: 'POST',
+      body: {
+        email: 'otpuser@dayline.test',
+        code: startOtp.data.devCode,
+        displayName: 'OTP Person',
+        deviceId: 'dev-otp-1',
+      },
+    });
+    assert.equal(verifyRes.status, 200);
+    assert.equal(verifyRes.data.isNewUser, true);
+    assert.ok(verifyRes.data.token);
+
+    // 2. Google Sign-In for brand-new email requires explicit confirmCreate before creating user
+    const gPre = await reqJson(app, env, '/api/auth/google', {
+      method: 'POST',
+      body: { googleAccessToken: 'valid-google-token-new', confirmCreate: false, deviceId: 'dev-g-1' },
+    });
+    assert.equal(gPre.status, 200);
+    assert.equal(gPre.data.requiresConfirmation, true);
+
+    const gCreate = await reqJson(app, env, '/api/auth/google', {
+      method: 'POST',
+      body: { googleAccessToken: 'valid-google-token-new', confirmCreate: true, deviceId: 'dev-g-1' },
+    });
+    assert.equal(gCreate.status, 200);
+    assert.equal(gCreate.data.user.email, 'newgoogle@dayline.test');
+
+    // 3. Google Sign-In matching existing verified email links automatically to existing user ID
+    const gLink = await reqJson(app, env, '/api/auth/google', {
+      method: 'POST',
+      body: { googleAccessToken: 'valid-google-token-existing', confirmCreate: false, deviceId: 'dev-g-2' },
+    });
+    assert.equal(gLink.status, 200);
+    assert.equal(gLink.data.user.id, verifyRes.data.user.id);
+
+    // 4. Push & snapshot new Dayline 2.0 synced collections (classes, medications, reusableLists, financialAccounts)
+    const seed = createInitialSeedStore('dev-otp-1');
+    const pushV2 = await reqJson(app, env, '/api/sync/push', {
+      method: 'POST',
+      token: verifyRes.data.token,
+      body: {
+        deviceId: 'dev-otp-1',
+        mutations: [
+          {
+            clientMutationId: 'mut-cls-1',
+            entity: 'classes',
+            entityId: seed.classes[0].id,
+            op: 'upsert',
+            payload: seed.classes[0],
+            baseVersion: 0,
+            hlc: '001700000000001:0000-dev-otp-1',
+            status: 'local',
+            createdAt: seed.classes[0].updatedAt,
+          },
+          {
+            clientMutationId: 'mut-med-1',
+            entity: 'medications',
+            entityId: seed.medications[0].id,
+            op: 'upsert',
+            payload: seed.medications[0],
+            baseVersion: 0,
+            hlc: '001700000000002:0000-dev-otp-1',
+            status: 'local',
+            createdAt: seed.medications[0].updatedAt,
+          },
+          {
+            clientMutationId: 'mut-acc-1',
+            entity: 'financialAccounts',
+            entityId: seed.financialAccounts[0].id,
+            op: 'upsert',
+            payload: seed.financialAccounts[0],
+            baseVersion: 0,
+            hlc: '001700000000003:0000-dev-otp-1',
+            status: 'local',
+            createdAt: seed.financialAccounts[0].updatedAt,
+          },
+        ],
+      },
+    });
+    assert.equal(pushV2.status, 200);
+    assert.equal(pushV2.data.ackedIds.length, 3);
+
+    const snap = await reqJson(app, env, '/api/sync/snapshot', { token: verifyRes.data.token });
+    assert.equal(snap.status, 200);
+    assert.equal(snap.data.collections.classes.length, 1);
+    assert.equal(snap.data.collections.medications.length, 1);
+    assert.equal(snap.data.collections.financialAccounts.length, 1);
+  } finally {
+    close();
+  }
+});
+

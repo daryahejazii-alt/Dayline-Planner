@@ -26,7 +26,16 @@ import {
   buildHourlyTimeline,
   buildAccentPalette,
   DEFAULT_BUDGET_CATEGORIES,
+  wouldCreateDependencyCycle,
+  isTaskBlockedByDependencies,
+  computeAccountBalances,
+  computeHabitStats,
+  projectClassesForDateRange,
+  projectMedicationDosesForDate,
+  computeAnalyticsSummary,
 } from './planner';
+import { analyzeAndProposeSchedule } from './scheduler';
+import { exportDaylineToICS, parseICSFileToEvents } from './ics';
 import {
   mergeTaskVersions,
   mergeEntityRecord,
@@ -40,7 +49,20 @@ import {
 } from './syncEngine';
 import { toMinorUnits, fromMinorUnits } from './planner';
 import { createInitialSeedStore } from '../data/seed';
-import type { MoneyEntry, MoneySettings, Plan, RecurrenceSeries, Subtask, Task } from '../schema/dayline';
+import type {
+  ClassSchedule,
+  FinancialAccount,
+  Habit,
+  HabitLog,
+  Medication,
+  MedicationLog,
+  MoneyEntry,
+  MoneySettings,
+  Plan,
+  RecurrenceSeries,
+  Subtask,
+  Task,
+} from '../schema/dayline';
 
 test('Solar Hijri <-> Gregorian conversion handles leap years and Nowruz accurately', () => {
   // 1403-12-30 (leap year in Iranian Solar Hijri) = 2025-03-20
@@ -94,6 +116,8 @@ test('Recurrence handles Solar Hijri day 31 clamping, inclusive until_date, and 
     isUrgent: false,
     projectId: null,
     reminderTime: '09:30',
+    kind: 'task',
+    tagIds: [],
     version: 1,
     updatedAt: '2026-09-01T00:00:00Z',
     deletedAt: null,
@@ -145,6 +169,16 @@ test('Planner progress excludes wont_do from successes and detects time conflict
     protected: false,
     sortOrder: 1000,
     tagIds: [],
+    actualMinutes: 0,
+    kind: 'task',
+    bucket: 'active',
+    isHardDeadline: false,
+    blockedByIds: [],
+    links: [],
+    attachments: [],
+    scheduleHistory: [],
+    postponeCount: 0,
+    calendarEventId: null,
     archivedAt: null,
     version: 1,
     updatedAt: '2026-11-27T08:00:00Z',
@@ -160,8 +194,8 @@ test('Planner progress excludes wont_do from successes and detects time conflict
   ];
 
   const subtasks: Subtask[] = [
-    { id: 's1', taskId: 't2', title: 'Sub 1', done: true, sortOrder: 1, version: 1, updatedAt: '2026-11-27T08:00:00Z', deletedAt: null },
-    { id: 's2', taskId: 't2', title: 'Sub 2', done: false, sortOrder: 2, version: 1, updatedAt: '2026-11-27T08:00:00Z', deletedAt: null },
+    { id: 's1', taskId: 't2', title: 'Sub 1', done: true, estimatedMinutes: 15, sortOrder: 1, version: 1, updatedAt: '2026-11-27T08:00:00Z', deletedAt: null },
+    { id: 's2', taskId: 't2', title: 'Sub 2', done: false, estimatedMinutes: 15, sortOrder: 2, version: 1, updatedAt: '2026-11-27T08:00:00Z', deletedAt: null },
   ];
 
   const stats = computeTaskGroupProgress(tasks, subtasks);
@@ -173,8 +207,8 @@ test('Planner progress excludes wont_do from successes and detects time conflict
   assert.equal(stats.isPartiallyCompleted, true);
 
   const plans: Plan[] = [
-    { id: 'plan-y1', level: 'yearly', parentId: null, title: '۱۴۰۵', startDate: '2026-03-21', endDate: '2027-03-20', deadline: null, calendarSystem: 'solar_hijri', version: 1, updatedAt: '2026-03-21T00:00:00Z', deletedAt: null },
-    { id: 'plan-w1', level: 'weekly', parentId: 'plan-y1', title: 'هفته جاری', startDate: '2026-11-21', endDate: '2026-11-27', deadline: null, calendarSystem: 'solar_hijri', version: 1, updatedAt: '2026-11-21T00:00:00Z', deletedAt: null },
+    { id: 'plan-y1', level: 'yearly', parentId: null, title: '۱۴۰۵', description: '', goalIds: [], startDate: '2026-03-21', endDate: '2027-03-20', deadline: null, calendarSystem: 'solar_hijri', version: 1, updatedAt: '2026-03-21T00:00:00Z', deletedAt: null },
+    { id: 'plan-w1', level: 'weekly', parentId: 'plan-y1', title: 'هفته جاری', description: '', goalIds: [], startDate: '2026-11-21', endDate: '2026-11-27', deadline: null, calendarSystem: 'solar_hijri', version: 1, updatedAt: '2026-11-21T00:00:00Z', deletedAt: null },
   ];
   const rollup = computePlanRollup(plans[0], plans, tasks, subtasks);
   assert.equal(rollup.doneCount, 1);
@@ -212,6 +246,16 @@ test('Sync conflict resolution preserves status vs text edits and verifies SHA-2
     protected: false,
     sortOrder: 1000,
     tagIds: [],
+    actualMinutes: 0,
+    kind: 'task',
+    bucket: 'active',
+    isHardDeadline: false,
+    blockedByIds: [],
+    links: [],
+    attachments: [],
+    scheduleHistory: [],
+    postponeCount: 0,
+    calendarEventId: null,
     archivedAt: null,
     version: 2,
     updatedAt: '2026-11-27T12:05:00Z',
@@ -297,14 +341,16 @@ test('Multi-currency budget summary, integer minor-unit precision, and formattin
 
   const usdSettings: MoneySettings = {
     currency: 'USD',
+    reportingCurrency: 'USD',
+    exchangeRates: { USD: 1 },
     monthlyBudget: 1,
     budgetStart: '2026-11-01',
     budgetEnd: '2026-11-30',
     categories: DEFAULT_BUDGET_CATEGORIES,
   };
   const floatEntries: MoneyEntry[] = [
-    { id: 'f1', kind: 'variable', title: 'Coffee', amount: 0.1, category: 'Food & Dining', date: '2026-11-05', recurringMonthly: false, version: 1, updatedAt: '2026-11-05T00:00:00Z', deletedAt: null },
-    { id: 'f2', kind: 'variable', title: 'Snack', amount: 0.2, category: 'Food & Dining', date: '2026-11-06', recurringMonthly: false, version: 1, updatedAt: '2026-11-06T00:00:00Z', deletedAt: null },
+    { id: 'f1', kind: 'variable', title: 'Coffee', amount: 0.1, currency: 'USD', category: 'Food & Dining', date: '2026-11-05', dueDate: null, confirmed: true, accountId: null, toAccountId: null, projectId: null, tagIds: [], receiptDataUrl: null, receiptName: null, recurringMonthly: false, version: 1, updatedAt: '2026-11-05T00:00:00Z', deletedAt: null },
+    { id: 'f2', kind: 'variable', title: 'Snack', amount: 0.2, currency: 'USD', category: 'Food & Dining', date: '2026-11-06', dueDate: null, confirmed: true, accountId: null, toAccountId: null, projectId: null, tagIds: [], receiptDataUrl: null, receiptName: null, recurringMonthly: false, version: 1, updatedAt: '2026-11-06T00:00:00Z', deletedAt: null },
   ];
   const floatSummary = computeBudgetSummary(usdSettings, floatEntries, '2026-11-10');
   assert.equal(floatSummary.totalOut, 0.3);
@@ -312,16 +358,18 @@ test('Multi-currency budget summary, integer minor-unit precision, and formattin
 
   const settings: MoneySettings = {
     currency: 'TOMAN',
+    reportingCurrency: 'TOMAN',
+    exchangeRates: { TOMAN: 1 },
     monthlyBudget: 10_000_000,
     budgetStart: '2026-11-01',
     budgetEnd: '2026-11-30',
     categories: DEFAULT_BUDGET_CATEGORIES,
   };
   const entries: MoneyEntry[] = [
-    { id: 'm1', kind: 'income', title: 'Bonus', amount: 2_000_000, category: 'Income', date: '2026-11-05', recurringMonthly: false, version: 1, updatedAt: '2026-11-05T00:00:00Z', deletedAt: null },
-    { id: 'm2', kind: 'fixed', title: 'Rent', amount: 4_000_000, category: 'Housing', date: '2026-11-02', recurringMonthly: true, version: 1, updatedAt: '2026-11-02T00:00:00Z', deletedAt: null },
-    { id: 'm3', kind: 'variable', title: 'Groceries', amount: 2_000_000, category: 'Groceries', date: '2026-11-10', recurringMonthly: false, version: 1, updatedAt: '2026-11-10T00:00:00Z', deletedAt: null },
-    { id: 'm4', kind: 'variable', title: 'Out of period', amount: 999_999, category: 'Shopping', date: '2026-12-10', recurringMonthly: false, version: 1, updatedAt: '2026-12-10T00:00:00Z', deletedAt: null },
+    { id: 'm1', kind: 'income', title: 'Bonus', amount: 2_000_000, currency: 'TOMAN', category: 'Income', date: '2026-11-05', dueDate: null, confirmed: true, accountId: null, toAccountId: null, projectId: null, tagIds: [], receiptDataUrl: null, receiptName: null, recurringMonthly: false, version: 1, updatedAt: '2026-11-05T00:00:00Z', deletedAt: null },
+    { id: 'm2', kind: 'fixed', title: 'Rent', amount: 4_000_000, currency: 'TOMAN', category: 'Housing', date: '2026-11-02', dueDate: null, confirmed: true, accountId: null, toAccountId: null, projectId: null, tagIds: [], receiptDataUrl: null, receiptName: null, recurringMonthly: true, version: 1, updatedAt: '2026-11-02T00:00:00Z', deletedAt: null },
+    { id: 'm3', kind: 'variable', title: 'Groceries', amount: 2_000_000, currency: 'TOMAN', category: 'Groceries', date: '2026-11-10', dueDate: null, confirmed: true, accountId: null, toAccountId: null, projectId: null, tagIds: [], receiptDataUrl: null, receiptName: null, recurringMonthly: false, version: 1, updatedAt: '2026-11-10T00:00:00Z', deletedAt: null },
+    { id: 'm4', kind: 'variable', title: 'Out of period', amount: 999_999, currency: 'TOMAN', category: 'Shopping', date: '2026-12-10', dueDate: null, confirmed: true, accountId: null, toAccountId: null, projectId: null, tagIds: [], receiptDataUrl: null, receiptName: null, recurringMonthly: false, version: 1, updatedAt: '2026-12-10T00:00:00Z', deletedAt: null },
   ];
 
   const summary = computeBudgetSummary(settings, entries, '2026-11-21');
@@ -344,9 +392,9 @@ test('Multi-currency budget summary, integer minor-unit precision, and formattin
 
 test('Plan tree hierarchy, hourly timeline overlap lanes, and deadline Eisenhower urgency', () => {
   const plans: Plan[] = [
-    { id: 'py', level: 'yearly', parentId: null, title: '2026 Year', startDate: '2026-01-01', endDate: '2026-12-31', deadline: null, calendarSystem: 'gregorian', version: 1, updatedAt: '2026-01-01T00:00:00Z', deletedAt: null },
-    { id: 'pm', level: 'monthly', parentId: 'py', title: 'November', startDate: '2026-11-01', endDate: '2026-11-30', deadline: null, calendarSystem: 'gregorian', version: 1, updatedAt: '2026-11-01T00:00:00Z', deletedAt: null },
-    { id: 'pw', level: 'weekly', parentId: 'pm', title: 'Sprint 4', startDate: '2026-11-23', endDate: '2026-11-29', deadline: null, calendarSystem: 'gregorian', version: 1, updatedAt: '2026-11-23T00:00:00Z', deletedAt: null },
+    { id: 'py', level: 'yearly', parentId: null, title: '2026 Year', description: '', goalIds: [], startDate: '2026-01-01', endDate: '2026-12-31', deadline: null, calendarSystem: 'gregorian', version: 1, updatedAt: '2026-01-01T00:00:00Z', deletedAt: null },
+    { id: 'pm', level: 'monthly', parentId: 'py', title: 'November', description: '', goalIds: [], startDate: '2026-11-01', endDate: '2026-11-30', deadline: null, calendarSystem: 'gregorian', version: 1, updatedAt: '2026-11-01T00:00:00Z', deletedAt: null },
+    { id: 'pw', level: 'weekly', parentId: 'pm', title: 'Sprint 4', description: '', goalIds: [], startDate: '2026-11-23', endDate: '2026-11-29', deadline: null, calendarSystem: 'gregorian', version: 1, updatedAt: '2026-11-23T00:00:00Z', deletedAt: null },
   ];
   const makeTask = (overrides: Partial<Task>): Task => ({
     id: 't-x',
@@ -370,6 +418,16 @@ test('Plan tree hierarchy, hourly timeline overlap lanes, and deadline Eisenhowe
     protected: false,
     sortOrder: 1,
     tagIds: [],
+    actualMinutes: 0,
+    kind: 'task',
+    bucket: 'active',
+    isHardDeadline: false,
+    blockedByIds: [],
+    links: [],
+    attachments: [],
+    scheduleHistory: [],
+    postponeCount: 0,
+    calendarEventId: null,
     archivedAt: null,
     version: 1,
     updatedAt: '2026-11-27T00:00:00Z',
@@ -405,3 +463,168 @@ test('Plan tree hierarchy, hourly timeline overlap lanes, and deadline Eisenhowe
   assert.match(darkAcc.primarySoft, /^#[0-9a-fA-F]{6}$/);
   assert.notEqual(lightAcc.primarySoft, darkAcc.primarySoft);
 });
+
+test('Dependency DAG cycle guard and blocked task detection', () => {
+  const seed = createInitialSeedStore('dev-dag');
+  const [t1, t2, t3] = seed.tasks;
+  const t1Mod: Task = { ...t1, status: 'pending', blockedByIds: [] };
+  const t2Mod: Task = { ...t2, status: 'pending', blockedByIds: [t1Mod.id] };
+  const t3Mod: Task = { ...t3, status: 'pending', blockedByIds: [t2Mod.id] };
+  const all = [t1Mod, t2Mod, t3Mod];
+
+  assert.equal(wouldCreateDependencyCycle(t1Mod.id, t3Mod.id, all), true);
+  assert.equal(wouldCreateDependencyCycle(t3Mod.id, t1Mod.id, all), false);
+  assert.equal(isTaskBlockedByDependencies(t2Mod, all).blocked, true);
+  assert.equal(isTaskBlockedByDependencies(t1Mod, all).blocked, false);
+});
+
+test('Multi-currency budget converts currencies cleanly and excludes transfers and unconfirmed scheduled payments', () => {
+  const settings: MoneySettings = {
+    currency: 'USD',
+    reportingCurrency: 'EUR',
+    exchangeRates: { USD: 1, EUR: 0.9 },
+    monthlyBudget: 1000,
+    budgetStart: '2026-11-01',
+    budgetEnd: '2026-11-30',
+    categories: DEFAULT_BUDGET_CATEGORIES,
+  };
+  const accounts: FinancialAccount[] = [
+    { id: 'a1', name: 'Bank', accountType: 'bank', currency: 'USD', initialBalance: 2000, color: '#142D50', version: 1, updatedAt: '2026-11-01T00:00:00Z', deletedAt: null },
+    { id: 'a2', name: 'Savings', accountType: 'savings', currency: 'USD', initialBalance: 500, color: '#2F6F5E', version: 1, updatedAt: '2026-11-01T00:00:00Z', deletedAt: null },
+  ];
+  const entries: MoneyEntry[] = [
+    { id: 'e1', kind: 'variable', title: 'Dinner', amount: 100, currency: 'USD', category: 'Food & Dining', date: '2026-11-05', dueDate: null, confirmed: true, accountId: 'a1', toAccountId: null, projectId: null, tagIds: [], receiptDataUrl: null, receiptName: null, recurringMonthly: false, version: 1, updatedAt: '2026-11-05T00:00:00Z', deletedAt: null },
+    { id: 'e2', kind: 'transfer', title: 'Save', amount: 300, currency: 'USD', category: 'Transfer', date: '2026-11-06', dueDate: null, confirmed: true, accountId: 'a1', toAccountId: 'a2', projectId: null, tagIds: [], receiptDataUrl: null, receiptName: null, recurringMonthly: false, version: 1, updatedAt: '2026-11-06T00:00:00Z', deletedAt: null },
+    { id: 'e3', kind: 'scheduled', title: 'Future Bill', amount: 500, currency: 'USD', category: 'Housing', date: '2026-11-20', dueDate: '2026-11-20', confirmed: false, accountId: 'a1', toAccountId: null, projectId: null, tagIds: [], receiptDataUrl: null, receiptName: null, recurringMonthly: false, version: 1, updatedAt: '2026-11-06T00:00:00Z', deletedAt: null },
+  ];
+
+  const summary = computeBudgetSummary(settings, entries, '2026-11-10');
+  assert.equal(summary.reportingCurrency, 'EUR');
+  assert.equal(summary.totalOut, 90); // 100 USD * 0.9 EUR/USD; transfer & unconfirmed scheduled excluded
+  assert.equal(summary.totalTransfers, 270);
+  assert.equal(summary.scheduledPendingTotal, 450);
+
+  const balances = computeAccountBalances(accounts, entries, 'USD', settings.exchangeRates);
+  assert.equal(balances[0].balance, 1600); // 2000 - 100 - 300 (scheduled unconfirmed does not deduct)
+  assert.equal(balances[1].balance, 800);  // 500 + 300
+});
+
+test('Habits rest days preserve streaks and Classes/Medicine project cleanly without scheduler overlap', () => {
+  const habit: Habit = {
+    id: 'h1',
+    title: 'Steps',
+    frequency: 'daily',
+    targetPerWeek: 6,
+    habitType: 'numeric',
+    targetValue: 8000,
+    unit: 'steps',
+    restWeekdays: [],
+    tagIds: [],
+    color: '#142D50',
+    archivedAt: null,
+    version: 1,
+    updatedAt: '2026-11-27T00:00:00Z',
+    deletedAt: null,
+  };
+  const logs: HabitLog[] = [
+    { id: 'l1', habitId: 'h1', date: '2026-11-27', completed: true, value: 9000, isRestDay: false, version: 1, updatedAt: '2026-11-27T00:00:00Z', deletedAt: null },
+    { id: 'l2', habitId: 'h1', date: '2026-11-26', completed: false, value: 0, isRestDay: true, version: 1, updatedAt: '2026-11-26T00:00:00Z', deletedAt: null },
+    { id: 'l3', habitId: 'h1', date: '2026-11-25', completed: true, value: 8500, isRestDay: false, version: 1, updatedAt: '2026-11-25T00:00:00Z', deletedAt: null },
+  ];
+  const hStats = computeHabitStats(habit, logs, '2026-11-27');
+  assert.equal(hStats.currentStreak, 2); // Rest day preserved streak, did not inflate count
+
+  // 2026-11-27 is Friday (day 5)
+  const cls: ClassSchedule = {
+    id: 'c1',
+    title: 'Algorithms',
+    instructor: 'Prof A',
+    color: '#27466B',
+    startDate: '2026-09-01',
+    endDate: '2026-12-30',
+    sessions: [{ id: 's1', dayOfWeek: 5, startTime: '09:00', endTime: '11:00', location: 'Room 101' }],
+    tagIds: [],
+    notes: '',
+    protected: true,
+    version: 1,
+    updatedAt: '2026-11-01T00:00:00Z',
+    deletedAt: null,
+  };
+  const projected = projectClassesForDateRange([cls], [], '2026-11-27', '2026-11-27');
+  assert.equal(projected.length, 1);
+
+  const med: Medication = {
+    id: 'm1',
+    name: 'Iron',
+    dosage: '1 pill',
+    scheduleTimes: ['08:00', '20:00'],
+    frequency: 'daily',
+    daysOfWeek: [],
+    intervalDays: 1,
+    startDate: '2026-11-01',
+    notes: '',
+    active: true,
+    protected: true,
+    color: '#2D7A67',
+    tagIds: [],
+    version: 1,
+    updatedAt: '2026-11-01T00:00:00Z',
+    deletedAt: null,
+  };
+  const mLogs: MedicationLog[] = [
+    { id: 'ml1', medicationId: 'm1', date: '2026-11-27', scheduledTime: '08:00', status: 'taken', loggedAt: '2026-11-27T08:05:00Z', note: '', version: 1, updatedAt: '2026-11-27T08:05:00Z', deletedAt: null },
+  ];
+  const doses = projectMedicationDosesForDate([med], mLogs, '2026-11-27', '2026-11-27', '12:00');
+  assert.equal(doses[0].state, 'taken');
+  assert.equal(doses[1].state, 'upcoming');
+
+  const seed = createInitialSeedStore('dev-sched');
+  const flexTask: Task = {
+    ...seed.tasks[3],
+    id: 'flex-1',
+    title: 'Flexible Draft',
+    scheduledDate: '2026-11-27',
+    startTime: null,
+    endTime: null,
+    estimatedMinutes: 60,
+    protected: false,
+    status: 'pending',
+  };
+  const lockedTask: Task = {
+    ...seed.tasks[0],
+    id: 'locked-1',
+    scheduledDate: '2026-11-27',
+    startTime: '08:00',
+    endTime: '09:00',
+    protected: true,
+    status: 'pending',
+  };
+  const analysis = analyzeAndProposeSchedule({
+    dateIso: '2026-11-27',
+    tasks: [flexTask, lockedTask],
+    classes: [cls],
+    classExceptions: [],
+    medications: [med],
+    medicationLogs: mLogs,
+    preferences: { workStartHour: 8, workEndHour: 18, dailyCapacityMinutes: 360, breakMinutesBetweenTasks: 10 },
+  });
+  // 08:00-09:00 lockedTask + 09:00-11:00 Algorithms class -> first free slot for flex-1 is >= 11:00!
+  assert.equal(analysis.proposals.length, 1);
+  assert.ok(analysis.proposals[0].proposedStartTime >= '11:00');
+
+  const analytics = computeAnalyticsSummary(seed, seed.moneySettings.budgetStart || '2026-01-01', '2027-12-31');
+  assert.ok(analytics.focusMinutes >= 25);
+
+  // ICS roundtrip
+  const ics = exportDaylineToICS({
+    tasks: [lockedTask],
+    classes: [cls],
+    classExceptions: [],
+    rangeStartIso: '2026-11-27',
+    rangeEndIso: '2026-11-27',
+  });
+  const parsedIcs = parseICSFileToEvents(ics);
+  assert.equal(parsedIcs.length, 2);
+  assert.equal(parsedIcs[1].title, 'Algorithms');
+});
+

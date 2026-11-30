@@ -65,6 +65,16 @@ export function generateOccurrencesForSeries(
       candidateDates.push(cursor);
       cursor = addDaysIso(cursor, interval);
     }
+  } else if (series.type === 'weekdays') {
+    let cursor = series.startDate;
+    while (cursor <= effectiveEndIso && candidateDates.length < maxCount) {
+      const dow = getWeekday(cursor);
+      // Weekdays Mon (1) .. Fri (5), or custom non-weekend if user selected
+      if (dow >= 1 && dow <= 5) {
+        candidateDates.push(cursor);
+      }
+      cursor = addDaysIso(cursor, 1);
+    }
   } else if (series.type === 'weekly') {
     const targetDays =
       series.daysOfWeek.length > 0 ? new Set(series.daysOfWeek) : new Set([getWeekday(series.startDate)]);
@@ -207,6 +217,7 @@ export function materializeRollingOccurrences(
         startTime: occ.startTime,
         endTime: occ.endTime,
         estimatedMinutes: series.estimatedMinutes,
+        actualMinutes: 0,
         priority: series.priority,
         isImportant: series.isImportant,
         isUrgent: series.isUrgent,
@@ -214,12 +225,21 @@ export function materializeRollingOccurrences(
         projectId: series.projectId,
         notes: '',
         status: 'pending',
+        kind: series.kind ?? 'task',
+        bucket: 'active',
+        isHardDeadline: false,
+        blockedByIds: [],
+        links: [],
+        attachments: [],
+        postponeCount: 0,
+        scheduleHistory: [],
+        calendarEventId: null,
         seriesId: series.id,
         occurrenceDate: occ.occurrenceDate,
         reminderTime: series.reminderTime,
         protected: false,
         sortOrder: 1000,
-        tagIds: [],
+        tagIds: series.tagIds ?? [],
         archivedAt: null,
         version: 1,
         updatedAt: nowIso,

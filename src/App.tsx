@@ -1,15 +1,14 @@
 import React, { useEffect } from 'react';
 import {
-  Briefcase,
   Calendar,
   CheckCircle2,
   Clock,
   CloudOff,
   Compass,
-  Globe,
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Sparkles,
   Sun,
 } from 'lucide-react';
@@ -23,7 +22,7 @@ import { TodayView } from './components/views/TodayView';
 import { TimelineView } from './components/views/TimelineView';
 import { CalendarView } from './components/views/CalendarView';
 import { PlanView } from './components/views/PlanView';
-import { WorkspaceView } from './components/views/WorkspaceView';
+import { SettingsView } from './components/views/SettingsView';
 import {
   AIPlannerModal,
   GlobalSearchModal,
@@ -40,11 +39,10 @@ const DaylineShell: React.FC = () => {
     resetCorruptWorkspace,
     activeTab,
     setActiveTab,
-    setWorkspaceSection,
+    openSettingsSection,
     setQuickAddOpen,
     setSearchOpen,
     setAiModalOpen,
-    updatePreferences,
     toast,
     dismissToast,
     undoLast,
@@ -55,7 +53,7 @@ const DaylineShell: React.FC = () => {
   const t = getTranslations(lang);
 
   const themeMode = store?.preferences.themeMode ?? 'system';
-  const accentColor = store?.preferences.accentColor ?? '#6F4D8C';
+  const accentColor = store?.preferences.accentColor ?? '#142D50';
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -107,8 +105,8 @@ const DaylineShell: React.FC = () => {
     };
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--dl-bg)] text-[var(--dl-ink)] p-4">
-        <div className="w-full max-w-lg rounded-2xl border border-[#E5C6B8] dark:border-[#5D362D] bg-[var(--dl-surface)] p-6 space-y-4 shadow-xl">
-          <h1 className="text-lg font-bold text-[#A94429] dark:text-[#F09B85]">{opsT.recoveryTitle}</h1>
+        <div className="w-full max-w-lg rounded-2xl border border-[#DFB9B3] dark:border-[#63322B] bg-[var(--dl-surface)] p-6 space-y-4 shadow-xl">
+          <h1 className="text-lg font-bold text-[var(--dl-danger)]">{opsT.recoveryTitle}</h1>
           <p className="text-sm text-[var(--dl-ink-muted)]">{opsT.recoveryDesc}</p>
           <p className="text-xs font-mono-num rounded-lg bg-[var(--dl-surface-subtle)] p-2.5 text-[var(--dl-ink)]">
             {quarantinedRecovery.error}
@@ -138,7 +136,7 @@ const DaylineShell: React.FC = () => {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--dl-bg)] text-[var(--dl-ink)]">
         <div className="text-center space-y-2">
-          <div className="mx-auto h-9 w-9 rounded-xl bg-[var(--dl-primary)] flex items-center justify-center text-white font-bold">
+          <div className="mx-auto h-10 w-10 rounded-xl bg-[var(--dl-primary)] flex items-center justify-center text-white font-bold">
             D
           </div>
           <p className="text-sm text-[var(--dl-ink-muted)]">{t.loadingText}</p>
@@ -147,21 +145,13 @@ const DaylineShell: React.FC = () => {
     );
   }
 
-  const navItems: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  const desktopNavItems: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'today', label: t.nav.today, icon: Sun },
     { id: 'timeline', label: t.nav.timeline, icon: Clock },
     { id: 'calendar', label: t.nav.calendar, icon: Calendar },
     { id: 'plan', label: t.nav.plan, icon: Compass },
-    { id: 'workspace', label: t.nav.workspace, icon: Briefcase },
+    { id: 'settings', label: t.nav.settings, icon: Settings },
   ];
-
-  const handleToggleLanguage = () => {
-    const nextLang: AppLanguage = lang === 'en' ? 'fa' : 'en';
-    updatePreferences({
-      language: nextLang,
-      digitStyle: nextLang === 'fa' ? 'persian' : 'latin',
-    });
-  };
 
   const digits = store.preferences.digitStyle;
   const pendingOutboxCount = store.outbox.filter((m) => m.status === 'local' || m.status === 'pending').length;
@@ -179,31 +169,17 @@ const DaylineShell: React.FC = () => {
   return (
     <div className="min-h-screen bg-[var(--dl-bg)] text-[var(--dl-ink)] dark:tracking-[0.005em] flex flex-col md:flex-row transition-colors duration-150">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:shrink-0 md:flex-col md:justify-between border-e border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 sticky top-0 h-screen">
+      <aside className="hidden md:flex md:w-64 md:shrink-0 md:flex-col md:justify-between border-e border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 sticky top-0 h-screen print:hidden">
         <div className="space-y-6">
-          {/* Brand & Language Switch */}
-          <div className="flex items-center justify-between px-2">
-            <div className="flex items-center gap-2.5">
-              <div className="h-8 w-8 rounded-xl bg-[var(--dl-primary)] flex items-center justify-center text-white text-sm font-bold">
-                D
-              </div>
-              <span className="text-base font-bold tracking-tight text-[var(--dl-ink)] whitespace-nowrap">
-                {t.brandName}
-              </span>
+          <div className="flex items-center gap-2.5 px-2">
+            <div className="h-8 w-8 rounded-xl bg-[var(--dl-primary)] flex items-center justify-center text-white text-sm font-bold shrink-0">
+              D
             </div>
-            <button
-              type="button"
-              onClick={handleToggleLanguage}
-              data-testid="lang-toggle-desktop"
-              aria-label={lang === 'en' ? 'Switch language to Persian' : 'تغییر زبان به انگلیسی'}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--dl-ink-muted)] hover:border-[#D4C7E3] dark:hover:border-[#53426B] hover:text-[var(--dl-ink)] transition-colors"
-            >
-              <Globe className="w-3 h-3" />
-              <span>{lang === 'en' ? t.shell.langSwitchToFa : 'EN'}</span>
-            </button>
+            <span className="text-base font-bold tracking-tight text-[var(--dl-ink)] whitespace-nowrap">
+              {t.brandName}
+            </span>
           </div>
 
-          {/* Primary Quick Add CTA */}
           <button
             type="button"
             onClick={() => setQuickAddOpen(true)}
@@ -213,9 +189,8 @@ const DaylineShell: React.FC = () => {
             <span>{t.shell.quickAdd}</span>
           </button>
 
-          {/* 5 Primary Destinations */}
           <nav aria-label={t.nav.mainAria} className="space-y-1">
-            {navItems.map((item) => {
+            {desktopNavItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
               return (
@@ -226,7 +201,7 @@ const DaylineShell: React.FC = () => {
                   aria-current={isActive ? 'page' : undefined}
                   className={`w-full flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors min-h-[42px] whitespace-nowrap ${
                     isActive
-                      ? 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
+                      ? 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)] font-semibold'
                       : 'text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)] hover:text-[var(--dl-ink)]'
                   }`}
                 >
@@ -237,7 +212,6 @@ const DaylineShell: React.FC = () => {
             })}
           </nav>
 
-          {/* Global Tools */}
           <div className="border-t border-[var(--dl-border-soft)] pt-4 space-y-1">
             <button
               type="button"
@@ -253,7 +227,7 @@ const DaylineShell: React.FC = () => {
             <button
               type="button"
               onClick={() => setAiModalOpen(true)}
-              className="w-full flex items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs font-medium text-[var(--dl-primary-text)] hover:bg-[#F7F3FB] dark:hover:bg-[#261D33]"
+              className="w-full flex items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs font-medium text-[var(--dl-primary-text)] hover:bg-[var(--dl-primary-soft)]"
             >
               <Sparkles className="w-4 h-4" />
               <span>{t.shell.aiAssistant}</span>
@@ -261,16 +235,12 @@ const DaylineShell: React.FC = () => {
           </div>
         </div>
 
-        {/* Bottom Sync Status & PWA Install */}
         <div className="space-y-3 border-t border-[var(--dl-border-soft)] pt-4">
           <PWAInstallButton />
           <button
             type="button"
-            onClick={() => {
-              setWorkspaceSection('sync');
-              setActiveTab('workspace');
-            }}
-            className="w-full flex items-center justify-between rounded-xl border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs hover:border-[#D4C7E3] dark:hover:border-[#53426B]"
+            onClick={() => openSettingsSection('sync')}
+            className="w-full flex items-center justify-between rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs hover:border-[var(--dl-primary)] transition-colors"
           >
             <span className="flex items-center gap-2 text-[var(--dl-ink)] font-medium">
               {!isOnline ? (
@@ -291,19 +261,15 @@ const DaylineShell: React.FC = () => {
         </div>
       </aside>
 
-      {/* Mobile Compact Header (<= 52px) */}
-      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between border-b border-[var(--dl-border)] bg-white/95 dark:bg-[#1B1722]/95 backdrop-blur-sm px-4 h-12 pt-safe">
-        <span className="text-sm font-bold text-[var(--dl-ink)] whitespace-nowrap">{t.brandName}</span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleToggleLanguage}
-            data-testid="lang-toggle-mobile"
-            aria-label={lang === 'en' ? 'Switch language to Persian' : 'تغییر زبان به انگلیسی'}
-            className="flex h-8 items-center justify-center rounded-lg border border-[var(--dl-border-soft)] px-2 text-[11px] font-medium text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)]"
-          >
-            {lang === 'en' ? 'فا' : 'EN'}
-          </button>
+      {/* Mobile Compact Header (<= 48px, clean brand + utility search/AI icons) */}
+      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between border-b border-[var(--dl-border)] bg-[var(--dl-surface)]/95 backdrop-blur-sm px-4 h-12 pt-safe print:hidden">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="h-6 w-6 rounded-lg bg-[var(--dl-primary)] flex items-center justify-center text-white text-xs font-bold shrink-0">
+            D
+          </div>
+          <span className="text-sm font-bold text-[var(--dl-ink)] whitespace-nowrap truncate">{t.brandName}</span>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={() => setSearchOpen(true)}
@@ -316,18 +282,9 @@ const DaylineShell: React.FC = () => {
             type="button"
             onClick={() => setAiModalOpen(true)}
             aria-label={t.shell.aiAria}
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-[var(--dl-primary-text)] hover:bg-[#F7F3FB] dark:hover:bg-[#261D33]"
+            className="flex h-10 w-10 items-center justify-center rounded-lg text-[var(--dl-primary-text)] hover:bg-[var(--dl-primary-soft)]"
           >
             <Sparkles className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setQuickAddOpen(true)}
-            aria-label={t.shell.quickAdd}
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary)] px-3 py-1.5 text-xs font-medium text-white whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{t.shell.newBtn}</span>
           </button>
         </div>
       </header>
@@ -339,47 +296,88 @@ const DaylineShell: React.FC = () => {
           {activeTab === 'timeline' && <TimelineView />}
           {activeTab === 'calendar' && <CalendarView />}
           {activeTab === 'plan' && <PlanView />}
-          {activeTab === 'workspace' && <WorkspaceView />}
+          {activeTab === 'settings' && <SettingsView />}
         </div>
       </main>
 
-      {/* Mobile Bottom Navigation Bar (56px height, keeping total sticky <= 15% of 844px) */}
+      {/* Mobile Bottom Navigation Bar: 5-slot thumb bar with centered elevated Navy + FAB */}
       <nav
         aria-label={t.nav.mobileAria}
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 grid grid-cols-5 border-t border-[var(--dl-border)] bg-white/95 dark:bg-[#1B1722]/95 backdrop-blur-md h-14 pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 grid grid-cols-5 items-center border-t border-[var(--dl-border)] bg-[var(--dl-surface)]/95 backdrop-blur-md h-14 pb-safe print:hidden"
       >
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveTab(item.id)}
-              aria-current={isActive ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
-                isActive ? 'text-[var(--dl-primary-text)]' : 'text-[var(--dl-ink-muted)]'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span className="whitespace-nowrap">{item.label}</span>
-            </button>
-          );
-        })}
+        <button
+          type="button"
+          onClick={() => setActiveTab('today')}
+          aria-current={activeTab === 'today' ? 'page' : undefined}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium h-full transition-colors ${
+            activeTab === 'today' ? 'text-[var(--dl-primary-text)] font-semibold' : 'text-[var(--dl-ink-muted)]'
+          }`}
+        >
+          <Sun className="w-4 h-4" />
+          <span className="whitespace-nowrap">{t.nav.today}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('calendar')}
+          aria-current={activeTab === 'calendar' ? 'page' : undefined}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium h-full transition-colors ${
+            activeTab === 'calendar' ? 'text-[var(--dl-primary-text)] font-semibold' : 'text-[var(--dl-ink-muted)]'
+          }`}
+        >
+          <Calendar className="w-4 h-4" />
+          <span className="whitespace-nowrap">{t.nav.calendar}</span>
+        </button>
+
+        <div className="flex items-center justify-center">
+          <button
+            type="button"
+            onClick={() => setQuickAddOpen(true)}
+            aria-label={t.nav.quickAddFabAria}
+            data-testid="mobile-fab-add"
+            className="-mt-4 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--dl-primary)] text-white shadow-lg ring-4 ring-[var(--dl-surface)] hover:bg-[var(--dl-primary-hover)] active:scale-95 transition-transform"
+          >
+            <Plus className="w-5 h-5" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('plan')}
+          aria-current={activeTab === 'plan' ? 'page' : undefined}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium h-full transition-colors ${
+            activeTab === 'plan' ? 'text-[var(--dl-primary-text)] font-semibold' : 'text-[var(--dl-ink-muted)]'
+          }`}
+        >
+          <Compass className="w-4 h-4" />
+          <span className="whitespace-nowrap">{t.nav.plan}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('settings')}
+          aria-current={activeTab === 'settings' ? 'page' : undefined}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium h-full transition-colors ${
+            activeTab === 'settings' ? 'text-[var(--dl-primary-text)] font-semibold' : 'text-[var(--dl-ink-muted)]'
+          }`}
+        >
+          <Settings className="w-4 h-4" />
+          <span className="whitespace-nowrap">{t.nav.settings}</span>
+        </button>
       </nav>
 
       {/* Undo / Action Toast */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-xl bg-[#342A3D] dark:bg-[#2E233D] dark:border dark:border-[#4A3B5E] px-4 py-2.5 text-xs text-white shadow-lg"
+          className="fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-xl bg-[#142D50] dark:bg-[#1E3354] border border-white/10 px-4 py-2.5 text-xs text-white shadow-lg print:hidden"
         >
           <span>{toast.text}</span>
           {toast.canUndo && (
             <button
               type="button"
               onClick={undoLast}
-              className="font-semibold text-[#E9DFF3] hover:underline"
+              className="font-semibold text-[#C5D8F1] hover:underline"
             >
               {t.shell.undo}
             </button>
@@ -388,7 +386,7 @@ const DaylineShell: React.FC = () => {
             type="button"
             onClick={dismissToast}
             aria-label={t.shell.dismissToastAria}
-            className="text-white/70 hover:text-white"
+            className="text-white/75 hover:text-white"
           >
             ✕
           </button>

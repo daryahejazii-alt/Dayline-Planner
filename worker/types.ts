@@ -36,6 +36,8 @@ export interface Env {
   AI_GATEWAY_BASE_URL?: string;
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
+  RESEND_API_KEY?: string;
+  RESEND_FROM_EMAIL?: string;
 }
 
 export interface AuthContext {
@@ -58,4 +60,11 @@ export interface QueueMessagePayload {
 export interface AppBindings {
   DB_LIKE?: D1LikeDatabase;
   LEGACY_HUB_STATE_JSON?: string;
+  VERIFY_GOOGLE_TOKEN?: (token: string) => Promise<{
+    sub: string;
+    email: string;
+    email_verified?: boolean;
+    name?: string;
+    picture?: string;
+  } | null>;
 }

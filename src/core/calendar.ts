@@ -432,3 +432,54 @@ export function formatDualDate(
     secondary: formatDateLabel(isoDate, secondaryCalendar, digitStyle, true, lang),
   };
 }
+
+export type HolidayRegion = 'none' | 'iran' | 'us' | 'global';
+
+export interface HolidayMarker {
+  id: string;
+  label: string;
+}
+
+export function getRegionalHolidaysForDate(
+  isoDate: string,
+  region: HolidayRegion,
+  lang: AppLanguage = 'en'
+): HolidayMarker[] {
+  if (region === 'none') return [];
+  const results: HolidayMarker[] = [];
+  const g = parseIsoDate(isoDate);
+  const gKey = `${String(g.gm).padStart(2, '0')}-${String(g.gd).padStart(2, '0')}`;
+  const sh = isoToSolarHijri(isoDate);
+  const shKey = `${String(sh.jm).padStart(2, '0')}-${String(sh.jd).padStart(2, '0')}`;
+
+  if (region === 'iran' || region === 'global') {
+    const irHolidays: Record<string, { en: string; fa: string }> = {
+      '01-01': { en: 'Nowruz Day 1', fa: 'عید نوروز (روز اول)' },
+      '01-02': { en: 'Nowruz Day 2', fa: 'عید نوروز (روز دوم)' },
+      '01-03': { en: 'Nowruz Day 3', fa: 'عید نوروز (روز سوم)' },
+      '01-04': { en: 'Nowruz Day 4', fa: 'عید نوروز (روز چهارم)' },
+      '01-12': { en: 'Islamic Republic Day', fa: 'روز جمهوری اسلامی' },
+      '01-13': { en: 'Sizdah Bedar (Nature Day)', fa: 'روز طبیعت (سیزده‌بدر)' },
+      '09-30': { en: 'Yalda Night', fa: 'شب یلدا' },
+    };
+    const match = irHolidays[shKey];
+    if (match) {
+      results.push({ id: `ir-${shKey}`, label: lang === 'fa' ? match.fa : match.en });
+    }
+  }
+
+  if (region === 'us' || region === 'global') {
+    const gHolidays: Record<string, { en: string; fa: string }> = {
+      '01-01': { en: "New Year's Day", fa: 'سال نو میلادی' },
+      '07-04': { en: 'Independence Day (US)', fa: 'روز استقلال آمریکا' },
+      '12-25': { en: 'Christmas Day', fa: 'کریسمس' },
+    };
+    const match = gHolidays[gKey];
+    if (match && (region === 'us' || gKey === '01-01' || gKey === '12-25')) {
+      results.push({ id: `us-${gKey}`, label: lang === 'fa' ? match.fa : match.en });
+    }
+  }
+
+  return results;
+}
+

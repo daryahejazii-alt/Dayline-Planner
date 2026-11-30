@@ -1,7 +1,15 @@
 import type {
   BudgetCategory,
+  ClassException,
+  ClassSchedule,
   CurrencyCode,
   DaylineStore,
+  FinancialAccount,
+  FocusSession,
+  Habit,
+  HabitLog,
+  Medication,
+  MedicationLog,
   MoneyEntry,
   MoneySettings,
   Plan,
@@ -9,7 +17,7 @@ import type {
   Subtask,
   Task,
 } from '../schema/dayline';
-import { addDaysIso, diffDaysIso, formatDigits } from './calendar';
+import { addDaysIso, diffDaysIso, formatDigits, getWeekday } from './calendar';
 
 export interface ProgressStats {
   totalActive: number; // pending + done (excludes wont_do, archived, deleted)
@@ -117,7 +125,7 @@ export function computeDailyWorkload(
   };
 }
 
-function timeToMinutes(hhmm: string): number {
+export function timeToMinutes(hhmm: string): number {
   const [h, m] = hhmm.split(':').map(Number);
   return (h || 0) * 60 + (m || 0);
 }
@@ -369,14 +377,14 @@ export const CURRENCY_META: Record<CurrencyCode, CurrencyMeta> = {
 };
 
 export const DEFAULT_BUDGET_CATEGORIES: BudgetCategory[] = [
-  { id: 'bcat-housing', name: 'Housing', color: '#8E7AB5' },
-  { id: 'bcat-groceries', name: 'Groceries', color: '#5FA876' },
-  { id: 'bcat-dining', name: 'Food & Dining', color: '#E28B6D' },
-  { id: 'bcat-transport', name: 'Transport', color: '#5D8FC2' },
-  { id: 'bcat-shopping', name: 'Shopping', color: '#D984A7' },
-  { id: 'bcat-education', name: 'Education', color: '#D6AD4B' },
-  { id: 'bcat-health', name: 'Health', color: '#4AA39A' },
-  { id: 'bcat-subs', name: 'Subscriptions', color: '#7D7496' },
+  { id: 'bcat-housing', name: 'Housing', color: '#8E7AB5', monthlyLimit: 0 },
+  { id: 'bcat-groceries', name: 'Groceries', color: '#5FA876', monthlyLimit: 0 },
+  { id: 'bcat-dining', name: 'Food & Dining', color: '#E28B6D', monthlyLimit: 0 },
+  { id: 'bcat-transport', name: 'Transport', color: '#5D8FC2', monthlyLimit: 0 },
+  { id: 'bcat-shopping', name: 'Shopping', color: '#D984A7', monthlyLimit: 0 },
+  { id: 'bcat-education', name: 'Education', color: '#D6AD4B', monthlyLimit: 0 },
+  { id: 'bcat-health', name: 'Health', color: '#4AA39A', monthlyLimit: 0 },
+  { id: 'bcat-subs', name: 'Subscriptions', color: '#7D7496', monthlyLimit: 0 },
 ];
 
 const FALLBACK_PIE_COLORS = [
@@ -422,14 +430,44 @@ export function getMonthBoundsIso(isoDate: string): { start: string; end: string
   };
 }
 
+export const DEFAULT_USD_EXCHANGE_RATES: Record<string, number> = {
+  USD: 1,
+  EUR: 0.92,
+  GBP: 0.79,
+  CAD: 1.38,
+  AED: 3.67,
+  TRY: 34.5,
+  TOMAN: 70000,
+  IRT: 70000,
+  IRR: 700000,
+};
+
+export function convertCurrencyAmount(
+  amount: number,
+  fromCurrency: CurrencyCode,
+  toCurrency: CurrencyCode,
+  exchangeRates?: Record<string, number>
+): number {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  if (fromCurrency === toCurrency) return safe;
+  const rates = { ...DEFAULT_USD_EXCHANGE_RATES, ...(exchangeRates ?? {}) };
+  const fromRate = rates[fromCurrency] || 1;
+  const toRate = rates[toCurrency] || 1;
+  const usdValue = safe / fromRate;
+  return usdValue * toRate;
+}
+
 export interface BudgetCategoryBreakdownItem {
   name: string;
   color: string;
   amount: number;
   percent: number;
+  limit: number;
+  overLimit: boolean;
 }
 
 export interface BudgetSummary {
+  reportingCurrency: CurrencyCode;
   periodStart: string;
   periodEnd: string;
   totalDays: number;
@@ -440,6 +478,8 @@ export interface BudgetSummary {
   totalFixed: number;
   totalVariable: number;
   totalOut: number;
+  totalTransfers: number;
+  scheduledPendingTotal: number;
   remaining: number;
   usedPct: number;
   fixedPct: number;
@@ -449,6 +489,7 @@ export interface BudgetSummary {
   status: 'healthy' | 'low' | 'over';
   categoryBreakdown: BudgetCategoryBreakdownItem[];
   filteredEntries: MoneyEntry[];
+  scheduledPendingEntries: MoneyEntry[];
 }
 
 export function resolveBudgetCategoryColor(
@@ -503,29 +544,61 @@ export function computeBudgetSummary(
     return e.date >= periodStart && e.date <= periodEnd;
   });
 
-  const currency = settings.currency;
-  const baseBudgetMinor = toMinorUnits(Math.max(0, Number(settings.monthlyBudget) || 0), currency);
-  const totalIncomeMinor = filteredEntries
+  const baseCurrency = settings.currency;
+  const reportingCurrency = settings.reportingCurrency ?? baseCurrency;
+  const rates = settings.exchangeRates;
+
+  const convertEntryMinor = (e: MoneyEntry): number => {
+    const entryCur = e.currency ?? baseCurrency;
+    const converted = convertCurrencyAmount(e.amount, entryCur, reportingCurrency, rates);
+    return toMinorUnits(converted, reportingCurrency);
+  };
+
+  const baseBudgetConverted = convertCurrencyAmount(
+    Math.max(0, Number(settings.monthlyBudget) || 0),
+    baseCurrency,
+    reportingCurrency,
+    rates
+  );
+  const baseBudgetMinor = toMinorUnits(baseBudgetConverted, reportingCurrency);
+
+  const scheduledPendingEntries = filteredEntries.filter(
+    (e) => e.kind === 'scheduled' || e.confirmed === false
+  );
+  const confirmedEntries = filteredEntries.filter(
+    (e) => e.kind !== 'scheduled' && e.confirmed !== false
+  );
+
+  const totalIncomeMinor = confirmedEntries
     .filter((e) => e.kind === 'income')
-    .reduce((acc, e) => acc + toMinorUnits(e.amount, currency), 0);
-  const totalFixedMinor = filteredEntries
+    .reduce((acc, e) => acc + convertEntryMinor(e), 0);
+  const totalFixedMinor = confirmedEntries
     .filter((e) => e.kind === 'fixed')
-    .reduce((acc, e) => acc + toMinorUnits(e.amount, currency), 0);
-  const totalVariableMinor = filteredEntries
+    .reduce((acc, e) => acc + convertEntryMinor(e), 0);
+  const totalVariableMinor = confirmedEntries
     .filter((e) => e.kind === 'variable')
-    .reduce((acc, e) => acc + toMinorUnits(e.amount, currency), 0);
+    .reduce((acc, e) => acc + convertEntryMinor(e), 0);
+  const totalTransferMinor = confirmedEntries
+    .filter((e) => e.kind === 'transfer')
+    .reduce((acc, e) => acc + convertEntryMinor(e), 0);
+  const scheduledPendingMinor = scheduledPendingEntries.reduce(
+    (acc, e) => acc + convertEntryMinor(e),
+    0
+  );
 
   const availableMinor = baseBudgetMinor + totalIncomeMinor;
   const totalOutMinor = totalFixedMinor + totalVariableMinor;
   const remainingMinor = availableMinor - totalOutMinor;
 
-  const baseBudget = fromMinorUnits(baseBudgetMinor, currency);
-  const totalIncome = fromMinorUnits(totalIncomeMinor, currency);
-  const totalFixed = fromMinorUnits(totalFixedMinor, currency);
-  const totalVariable = fromMinorUnits(totalVariableMinor, currency);
-  const available = fromMinorUnits(availableMinor, currency);
-  const totalOut = fromMinorUnits(totalOutMinor, currency);
-  const remaining = fromMinorUnits(remainingMinor, currency);
+  const baseBudget = fromMinorUnits(baseBudgetMinor, reportingCurrency);
+  const totalIncome = fromMinorUnits(totalIncomeMinor, reportingCurrency);
+  const totalFixed = fromMinorUnits(totalFixedMinor, reportingCurrency);
+  const totalVariable = fromMinorUnits(totalVariableMinor, reportingCurrency);
+  const totalTransfers = fromMinorUnits(totalTransferMinor, reportingCurrency);
+  const scheduledPendingTotal = fromMinorUnits(scheduledPendingMinor, reportingCurrency);
+  const available = fromMinorUnits(availableMinor, reportingCurrency);
+  const totalOut = fromMinorUnits(totalOutMinor, reportingCurrency);
+  const remaining = fromMinorUnits(remainingMinor, reportingCurrency);
 
   const usedPct = availableMinor > 0 ? Math.round((totalOutMinor / availableMinor) * 100) : totalOutMinor > 0 ? 100 : 0;
 
@@ -539,14 +612,18 @@ export function computeBudgetSummary(
     remainingMinor < 0 ? 'over' : availableMinor > 0 && remainingMinor / availableMinor < 0.2 ? 'low' : 'healthy';
 
   const categories = settings.categories.length > 0 ? settings.categories : DEFAULT_BUDGET_CATEGORIES;
-  const byCat = new Map<string, { name: string; color: string; amountMinor: number }>();
+  const limitByCat = new Map<string, number>();
+  for (const c of categories) {
+    limitByCat.set(c.name.trim().toLowerCase(), convertCurrencyAmount(c.monthlyLimit ?? 0, baseCurrency, reportingCurrency, rates));
+  }
 
-  for (const entry of filteredEntries) {
-    if (entry.kind === 'income') continue;
+  const byCat = new Map<string, { name: string; color: string; amountMinor: number }>();
+  for (const entry of confirmedEntries) {
+    if (entry.kind === 'income' || entry.kind === 'transfer') continue;
     const catName = entry.category?.trim() || 'General';
     const key = catName.toLowerCase();
     const prev = byCat.get(key);
-    const minor = toMinorUnits(entry.amount, currency);
+    const minor = convertEntryMinor(entry);
     if (prev) {
       prev.amountMinor += minor;
     } else {
@@ -558,17 +635,24 @@ export function computeBudgetSummary(
     }
   }
 
-  const categoryBreakdown: BudgetCategoryBreakdownItem[] = Array.from(byCat.values())
-    .filter((item) => item.amountMinor > 0)
-    .sort((a, b) => b.amountMinor - a.amountMinor)
-    .map((item) => ({
-      name: item.name,
-      color: item.color,
-      amount: fromMinorUnits(item.amountMinor, currency),
-      percent: totalOutMinor > 0 ? Math.round((item.amountMinor / totalOutMinor) * 100) : 0,
-    }));
+  const categoryBreakdown: BudgetCategoryBreakdownItem[] = Array.from(byCat.entries())
+    .filter(([, item]) => item.amountMinor > 0)
+    .sort((a, b) => b[1].amountMinor - a[1].amountMinor)
+    .map(([key, item]) => {
+      const amount = fromMinorUnits(item.amountMinor, reportingCurrency);
+      const limit = limitByCat.get(key) ?? 0;
+      return {
+        name: item.name,
+        color: item.color,
+        amount,
+        percent: totalOutMinor > 0 ? Math.round((item.amountMinor / totalOutMinor) * 100) : 0,
+        limit,
+        overLimit: limit > 0 && amount > limit,
+      };
+    });
 
   return {
+    reportingCurrency,
     periodStart,
     periodEnd,
     totalDays,
@@ -579,6 +663,8 @@ export function computeBudgetSummary(
     totalFixed,
     totalVariable,
     totalOut,
+    totalTransfers,
+    scheduledPendingTotal,
     remaining,
     usedPct,
     fixedPct,
@@ -588,6 +674,7 @@ export function computeBudgetSummary(
     status,
     categoryBreakdown,
     filteredEntries,
+    scheduledPendingEntries,
   };
 }
 
@@ -757,7 +844,7 @@ export function buildHourlyTimeline(
 function parseHexRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '').trim();
   const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
-  if (!/^[0-9a-fA-F]{6}$/.test(full)) return [111, 77, 140];
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return [20, 45, 80];
   return [
     parseInt(full.slice(0, 2), 16),
     parseInt(full.slice(2, 4), 16),
@@ -783,25 +870,458 @@ export interface AccentPalette {
 export function buildAccentPalette(accentHex: string, isDark: boolean): AccentPalette {
   const base = parseHexRgb(accentHex);
   const white: [number, number, number] = [255, 255, 255];
-  const darkSurface: [number, number, number] = [27, 23, 34];
-  const black: [number, number, number] = [18, 12, 28];
+  const darkSurface: [number, number, number] = [19, 30, 48];
+  const black: [number, number, number] = [11, 18, 30];
 
   if (isDark) {
     return {
-      primary: mixHex(base, white, 0.12),
-      primaryHover: mixHex(base, white, 0.02),
-      primarySoft: mixHex(darkSurface, base, 0.24),
-      primarySoftInk: mixHex(base, white, 0.68),
-      primaryText: mixHex(base, white, 0.52),
+      primary: mixHex(base, white, 0.16),
+      primaryHover: mixHex(base, white, 0.24),
+      primarySoft: mixHex(darkSurface, base, 0.28),
+      primarySoftInk: mixHex(base, white, 0.72),
+      primaryText: mixHex(base, white, 0.56),
     };
   }
 
   return {
     primary: mixHex(base, black, 0),
-    primaryHover: mixHex(base, black, 0.16),
-    primarySoft: mixHex(white, base, 0.14),
-    primarySoftInk: mixHex(base, black, 0.3),
-    primaryText: mixHex(base, black, 0.16),
+    primaryHover: mixHex(base, black, 0.18),
+    primarySoft: mixHex(white, base, 0.12),
+    primarySoftInk: mixHex(base, black, 0.28),
+    primaryText: mixHex(base, black, 0.14),
   };
 }
+
+// ---------- Task Dependency DAG Engine ----------
+
+export function wouldCreateDependencyCycle(
+  taskId: string,
+  candidateBlockerId: string,
+  allTasks: Task[]
+): boolean {
+  if (taskId === candidateBlockerId) return true;
+  const byId = new Map<string, Task>();
+  for (const t of allTasks) {
+    if (!t.deletedAt) byId.set(t.id, t);
+  }
+  const visited = new Set<string>();
+  const stack = [candidateBlockerId];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur === taskId) return true;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const curTask = byId.get(cur);
+    if (!curTask) continue;
+    for (const parentBlocker of curTask.blockedByIds ?? []) {
+      stack.push(parentBlocker);
+    }
+  }
+  return false;
+}
+
+export function isTaskBlockedByDependencies(task: Task, allTasks: Task[]): { blocked: boolean; blockerTitles: string[] } {
+  const deps = task.blockedByIds ?? [];
+  if (deps.length === 0) return { blocked: false, blockerTitles: [] };
+  const byId = new Map(allTasks.filter((t) => !t.deletedAt).map((t) => [t.id, t]));
+  const blockerTitles: string[] = [];
+  for (const depId of deps) {
+    const blocker = byId.get(depId);
+    if (blocker && blocker.status === 'pending') {
+      blockerTitles.push(blocker.title);
+    }
+  }
+  return { blocked: blockerTitles.length > 0, blockerTitles };
+}
+
+// ---------- Account Balances Engine ----------
+
+export interface AccountBalanceSummary {
+  account: FinancialAccount;
+  balance: number;
+  inflow: number;
+  outflow: number;
+}
+
+export function computeAccountBalances(
+  accounts: FinancialAccount[],
+  entries: MoneyEntry[],
+  defaultCurrency: CurrencyCode,
+  exchangeRates?: Record<string, number>
+): AccountBalanceSummary[] {
+  const activeAccounts = accounts.filter((a) => !a.deletedAt);
+  const confirmed = entries.filter((e) => !e.deletedAt && e.confirmed !== false && e.kind !== 'scheduled');
+
+  return activeAccounts.map((acc) => {
+    let balance = acc.initialBalance;
+    let inflow = 0;
+    let outflow = 0;
+    for (const e of confirmed) {
+      const entryCur = e.currency ?? defaultCurrency;
+      if (e.kind === 'transfer') {
+        if (e.accountId === acc.id) {
+          const outAmt = convertCurrencyAmount(e.amount, entryCur, acc.currency, exchangeRates);
+          balance -= outAmt;
+          outflow += outAmt;
+        }
+        if (e.toAccountId === acc.id) {
+          const inAmt = convertCurrencyAmount(e.amount, entryCur, acc.currency, exchangeRates);
+          balance += inAmt;
+          inflow += inAmt;
+        }
+      } else if (e.accountId === acc.id) {
+        const amt = convertCurrencyAmount(e.amount, entryCur, acc.currency, exchangeRates);
+        if (e.kind === 'income') {
+          balance += amt;
+          inflow += amt;
+        } else {
+          balance -= amt;
+          outflow += amt;
+        }
+      }
+    }
+    return {
+      account: acc,
+      balance: Math.round(balance * 100) / 100,
+      inflow: Math.round(inflow * 100) / 100,
+      outflow: Math.round(outflow * 100) / 100,
+    };
+  });
+}
+
+// ---------- Habit Streaks & Rest-Day Engine ----------
+
+export interface HabitStats {
+  currentStreak: number;
+  bestStreak: number;
+  completionsLast7Days: number;
+  completionRate30Days: number;
+  todayCompleted: boolean;
+  todayValue: number;
+  todayIsRest: boolean;
+}
+
+export function computeHabitStats(
+  habit: Habit,
+  logs: HabitLog[],
+  todayIsoStr: string
+): HabitStats {
+  const logByDate = new Map<string, HabitLog>();
+  for (const log of logs) {
+    if (log.habitId === habit.id && !log.deletedAt) {
+      logByDate.set(log.date, log);
+    }
+  }
+
+  const targetVal = habit.habitType === 'numeric' ? Math.max(1, habit.targetValue ?? 1) : 1;
+  const restWeekdays = new Set(habit.restWeekdays ?? []);
+
+  const isCompletedOn = (dateIso: string): boolean => {
+    const log = logByDate.get(dateIso);
+    if (!log || log.isRestDay) return false;
+    if (habit.habitType === 'numeric') {
+      return (log.value ?? (log.completed ? targetVal : 0)) >= targetVal || log.completed;
+    }
+    return log.completed;
+  };
+
+  const isRestOn = (dateIso: string): boolean => {
+    const log = logByDate.get(dateIso);
+    if (log?.isRestDay) return true;
+    return restWeekdays.has(getWeekday(dateIso));
+  };
+
+  let currentStreak = 0;
+  for (let i = 0; i < 180; i++) {
+    const d = addDaysIso(todayIsoStr, -i);
+    if (isCompletedOn(d)) {
+      currentStreak += 1;
+    } else if (isRestOn(d)) {
+      // Rest days preserve streak without inflating completion count
+      continue;
+    } else if (i === 0) {
+      // Today not yet logged doesn't break yesterday's active streak
+      continue;
+    } else {
+      break;
+    }
+  }
+
+  let bestStreak = 0;
+  let run = 0;
+  let activeDays30 = 0;
+  let completedDays30 = 0;
+  let completionsLast7Days = 0;
+  for (let i = 29; i >= 0; i--) {
+    const d = addDaysIso(todayIsoStr, -i);
+    const done = isCompletedOn(d);
+    const rest = isRestOn(d);
+    if (i < 7 && done) completionsLast7Days += 1;
+    if (!rest) {
+      activeDays30 += 1;
+      if (done) completedDays30 += 1;
+    }
+    if (done) {
+      run += 1;
+      if (run > bestStreak) bestStreak = run;
+    } else if (!rest) {
+      run = 0;
+    }
+  }
+  if (currentStreak > bestStreak) bestStreak = currentStreak;
+
+  const todayLog = logByDate.get(todayIsoStr);
+  return {
+    currentStreak,
+    bestStreak,
+    completionsLast7Days,
+    completionRate30Days: activeDays30 > 0 ? Math.round((completedDays30 / activeDays30) * 100) : 0,
+    todayCompleted: isCompletedOn(todayIsoStr),
+    todayValue: todayLog?.value ?? (todayLog?.completed ? targetVal : 0),
+    todayIsRest: isRestOn(todayIsoStr),
+  };
+}
+
+// ---------- Classes Weekly Timetable & Exceptions Projection ----------
+
+export interface ProjectedClassOccurrence {
+  occurrenceId: string;
+  classId: string;
+  title: string;
+  instructor: string;
+  location: string;
+  color: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  cancelled: boolean;
+  exceptionAction?: 'cancelled' | 'rescheduled' | 'holiday';
+  note?: string;
+}
+
+export function projectClassesForDateRange(
+  classes: ClassSchedule[],
+  exceptions: ClassException[],
+  startIso: string,
+  endIso: string
+): ProjectedClassOccurrence[] {
+  const activeClasses = classes.filter((c) => !c.deletedAt);
+  const exMap = new Map<string, ClassException>();
+  for (const ex of exceptions) {
+    if (!ex.deletedAt) exMap.set(`${ex.classId}::${ex.date}`, ex);
+  }
+
+  const out: ProjectedClassOccurrence[] = [];
+  const totalDays = Math.max(0, Math.min(370, diffDaysIso(startIso, endIso)));
+  for (let i = 0; i <= totalDays; i++) {
+    const d = addDaysIso(startIso, i);
+    const dow = getWeekday(d);
+    for (const cls of activeClasses) {
+      if (d < cls.startDate || d > cls.endDate) continue;
+      const ex = exMap.get(`${cls.id}::${d}`);
+      for (const slot of cls.sessions) {
+        if (slot.dayOfWeek !== dow) continue;
+        const cancelled = ex?.action === 'cancelled' || ex?.action === 'holiday';
+        out.push({
+          occurrenceId: `${cls.id}::${slot.id}::${d}`,
+          classId: cls.id,
+          title: cls.title,
+          instructor: cls.instructor,
+          location: ex?.overrideLocation ?? slot.location,
+          color: cls.color,
+          date: d,
+          startTime: ex?.overrideStartTime ?? slot.startTime,
+          endTime: ex?.overrideEndTime ?? slot.endTime,
+          cancelled,
+          exceptionAction: ex?.action,
+          note: ex?.note || cls.notes,
+        });
+      }
+    }
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
+}
+
+// ---------- Medication Dose Projection (Strict Non-Diagnostic Adherence Log) ----------
+
+export type MedicationDoseState = 'upcoming' | 'taken' | 'not_taken' | 'skipped' | 'missed';
+
+export interface ProjectedMedicationDose {
+  doseKey: string;
+  medication: Medication;
+  date: string;
+  scheduledTime: string;
+  state: MedicationDoseState;
+  loggedAt: string | null;
+}
+
+export function projectMedicationDosesForDate(
+  medications: Medication[],
+  logs: MedicationLog[],
+  dateIso: string,
+  nowDateIso: string,
+  nowHHMM: string
+): ProjectedMedicationDose[] {
+  const activeMeds = medications.filter((m) => !m.deletedAt && m.active);
+  const logMap = new Map<string, MedicationLog>();
+  for (const log of logs) {
+    if (!log.deletedAt && log.date === dateIso) {
+      logMap.set(`${log.medicationId}::${log.scheduledTime}`, log);
+    }
+  }
+
+  const dow = getWeekday(dateIso);
+  const out: ProjectedMedicationDose[] = [];
+
+  for (const med of activeMeds) {
+    if (dateIso < med.startDate) continue;
+    let dueToday = true;
+    if (med.frequency === 'specific_days') {
+      dueToday = med.daysOfWeek.length === 0 || med.daysOfWeek.includes(dow);
+    } else if (med.frequency === 'interval') {
+      const daysSince = diffDaysIso(med.startDate, dateIso);
+      dueToday = daysSince >= 0 && daysSince % Math.max(1, med.intervalDays) === 0;
+    }
+    if (!dueToday) continue;
+
+    for (const time of med.scheduleTimes) {
+      const log = logMap.get(`${med.id}::${time}`);
+      let state: MedicationDoseState;
+      if (log) {
+        state = log.status;
+      } else if (dateIso < nowDateIso || (dateIso === nowDateIso && time < nowHHMM)) {
+        state = 'missed';
+      } else {
+        state = 'upcoming';
+      }
+      out.push({
+        doseKey: `${med.id}::${dateIso}::${time}`,
+        medication: med,
+        date: dateIso,
+        scheduledTime: time,
+        state,
+        loggedAt: log?.loggedAt ?? null,
+      });
+    }
+  }
+
+  return out.sort((a, b) => a.scheduledTime.localeCompare(b.scheduledTime));
+}
+
+// ---------- Personal Analytics Aggregator ----------
+
+export interface AnalyticsPeriodSummary {
+  startIso: string;
+  endIso: string;
+  completedTasks: number;
+  pendingTasks: number;
+  wontDoTasks: number;
+  completionRate: number;
+  focusMinutes: number;
+  focusSessionsCount: number;
+  estimatedMinutes: number;
+  actualMinutes: number;
+  dailySeries: Array<{ date: string; completed: number; focusMinutes: number }>;
+  hourlyDistribution: number[]; // length 24
+  topProjects: Array<{ id: string; title: string; color: string; completed: number; focusMinutes: number }>;
+  medicationAdherenceRate: number;
+  medicationTakenCount: number;
+  medicationTotalLogged: number;
+}
+
+export function computeAnalyticsSummary(
+  store: DaylineStore,
+  startIso: string,
+  endIso: string
+): AnalyticsPeriodSummary {
+  const validTasks = store.tasks.filter((t) => !t.deletedAt);
+  const periodTasks = validTasks.filter(
+    (t) => t.scheduledDate && t.scheduledDate >= startIso && t.scheduledDate <= endIso
+  );
+
+  const completedTasks = periodTasks.filter((t) => t.status === 'done').length;
+  const pendingTasks = periodTasks.filter((t) => t.status === 'pending').length;
+  const wontDoTasks = periodTasks.filter((t) => t.status === 'wont_do').length;
+  const denom = completedTasks + pendingTasks;
+  const completionRate = denom > 0 ? Math.round((completedTasks / denom) * 100) : 0;
+
+  const estimatedMinutes = periodTasks.reduce((s, t) => s + (t.estimatedMinutes || 0), 0);
+  const actualMinutes = periodTasks.reduce((s, t) => s + (t.actualMinutes || 0), 0);
+
+  const validFocus = store.focusSessions.filter(
+    (f) => !f.deletedAt && f.startedAt.slice(0, 10) >= startIso && f.startedAt.slice(0, 10) <= endIso
+  );
+  const focusMinutes = validFocus.reduce((s, f) => s + f.durationMinutes, 0);
+
+  const days = Math.max(0, Math.min(92, diffDaysIso(startIso, endIso)));
+  const dailySeries: Array<{ date: string; completed: number; focusMinutes: number }> = [];
+  for (let i = 0; i <= days; i++) {
+    const d = addDaysIso(startIso, i);
+    const doneDay = periodTasks.filter((t) => t.scheduledDate === d && t.status === 'done').length;
+    const focDay = validFocus
+      .filter((f) => f.startedAt.slice(0, 10) === d)
+      .reduce((s, f) => s + f.durationMinutes, 0);
+    dailySeries.push({ date: d, completed: doneDay, focusMinutes: focDay });
+  }
+
+  const hourlyDistribution = Array.from({ length: 24 }, () => 0);
+  for (const f of validFocus) {
+    const hr = new Date(f.startedAt).getHours();
+    if (hr >= 0 && hr < 24) hourlyDistribution[hr] += f.durationMinutes;
+  }
+  for (const t of periodTasks) {
+    if (t.status === 'done' && t.startTime) {
+      const hr = parseInt(t.startTime.slice(0, 2), 10);
+      if (hr >= 0 && hr < 24) hourlyDistribution[hr] += Math.max(15, t.estimatedMinutes || 30);
+    }
+  }
+
+  const topProjects = store.projects
+    .filter((p) => !p.deletedAt)
+    .map((p) => {
+      const pTasks = periodTasks.filter((t) => t.projectId === p.id);
+      const pTaskIds = new Set(pTasks.map((t) => t.id));
+      const pFocus = validFocus
+        .filter((f) => f.taskId && pTaskIds.has(f.taskId))
+        .reduce((s, f) => s + f.durationMinutes, 0);
+      return {
+        id: p.id,
+        title: p.title,
+        color: p.color,
+        completed: pTasks.filter((t) => t.status === 'done').length,
+        focusMinutes: pFocus,
+      };
+    })
+    .filter((x) => x.completed > 0 || x.focusMinutes > 0)
+    .sort((a, b) => b.completed + b.focusMinutes / 30 - (a.completed + a.focusMinutes / 30))
+    .slice(0, 6);
+
+  const medLogs = store.medicationLogs.filter(
+    (m) => !m.deletedAt && m.date >= startIso && m.date <= endIso
+  );
+  const medicationTakenCount = medLogs.filter((m) => m.status === 'taken').length;
+  const medicationTotalLogged = medLogs.length;
+  const medicationAdherenceRate =
+    medicationTotalLogged > 0 ? Math.round((medicationTakenCount / medicationTotalLogged) * 100) : 100;
+
+  return {
+    startIso,
+    endIso,
+    completedTasks,
+    pendingTasks,
+    wontDoTasks,
+    completionRate,
+    focusMinutes,
+    focusSessionsCount: validFocus.length,
+    estimatedMinutes,
+    actualMinutes,
+    dailySeries,
+    hourlyDistribution,
+    topProjects,
+    medicationAdherenceRate,
+    medicationTakenCount,
+    medicationTotalLogged,
+  };
+}
+
 
