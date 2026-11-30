@@ -31,6 +31,7 @@ const BUDGET_COLOR_PRESETS = ['#142D50', '#27466B', '#2F6F5E', '#5D8FC2', '#C27D
 export const BudgetView: React.FC = () => {
   const {
     store,
+    openDetail,
     addMoneyEntry,
     deleteMoneyEntry,
     confirmScheduledMoneyEntry,
@@ -173,7 +174,12 @@ export const BudgetView: React.FC = () => {
       <section className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-bold text-[var(--dl-ink)]">{t.moneyTitle}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-[var(--dl-ink)]">{t.moneyTitle}</h2>
+              <span className="rounded-md bg-[var(--dl-primary-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--dl-primary-soft-ink)]">
+                {lang === 'fa' ? 'بودجه و سقف هزینه‌ها' : 'Budget & Caps'}
+              </span>
+            </div>
             <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5 tabular-nums">
               {t.daysLeftBadge(formatDigits(summary.remainingDays, digits))}
               <span aria-hidden="true" className="mx-1.5">·</span>
@@ -696,7 +702,17 @@ export const BudgetView: React.FC = () => {
         {subTab === 'transactions' && (
           <div className="divide-y divide-[var(--dl-border-soft)]">
             {summary.filteredEntries.length === 0 ? (
-              <p className="py-8 text-center text-xs text-[var(--dl-ink-muted)]">{t.noItems}</p>
+              <div className="py-8 text-center space-y-2.5">
+                <p className="text-xs text-[var(--dl-ink-muted)]">{t.noItems}</p>
+                <button
+                  type="button"
+                  onClick={() => setQuickAddOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t.quickAddTransaction}</span>
+                </button>
+              </div>
             ) : (
               summary.filteredEntries.map((m) => {
                 const catColor = resolveBudgetCategoryColor(m.category, budgetCategories);
@@ -704,14 +720,20 @@ export const BudgetView: React.FC = () => {
                 const isScheduled = m.kind === 'scheduled' || m.confirmed === false;
                 return (
                   <div key={m.id} className="flex items-center justify-between gap-3 py-3 text-xs">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <span
                         className="h-2.5 w-2.5 rounded-full shrink-0"
                         style={{ backgroundColor: m.kind === 'income' ? 'var(--dl-success)' : catColor }}
                       />
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-semibold text-[var(--dl-ink)] truncate">{m.title}</span>
+                          <button
+                            type="button"
+                            onClick={() => openDetail({ kind: 'money', id: m.id })}
+                            className="font-semibold text-[var(--dl-ink)] hover:text-[var(--dl-primary-text)] truncate text-start"
+                          >
+                            {m.title}
+                          </button>
                           {m.receiptDataUrl && (
                             <a
                               href={m.receiptDataUrl}
@@ -723,7 +745,11 @@ export const BudgetView: React.FC = () => {
                             </a>
                           )}
                         </div>
-                        <div className="text-[11px] text-[var(--dl-ink-muted)] mt-0.5 tabular-nums">
+                        <button
+                          type="button"
+                          onClick={() => openDetail({ kind: 'money', id: m.id })}
+                          className="text-[11px] text-[var(--dl-ink-muted)] mt-0.5 tabular-nums text-start hover:text-[var(--dl-ink)] block"
+                        >
                           {m.category}
                           <span aria-hidden="true" className="mx-1.5">·</span>
                           {m.kind === 'income'
@@ -737,7 +763,7 @@ export const BudgetView: React.FC = () => {
                                   : t.variableOpt}
                           <span aria-hidden="true" className="mx-1.5">·</span>
                           {formatDateLabel(m.dueDate || m.date, store.preferences.primaryCalendar, digits, false, lang)}
-                        </div>
+                        </button>
                       </div>
                     </div>
                     <div className="flex items-center gap-2.5 shrink-0">
@@ -750,8 +776,10 @@ export const BudgetView: React.FC = () => {
                           {t.confirmPaidBtn}
                         </button>
                       )}
-                      <span
-                        className={`font-mono-num font-bold ${
+                      <button
+                        type="button"
+                        onClick={() => openDetail({ kind: 'money', id: m.id })}
+                        className={`font-mono-num font-bold hover:underline ${
                           m.kind === 'income'
                             ? 'text-[var(--dl-success)]'
                             : m.kind === 'transfer'
@@ -761,7 +789,7 @@ export const BudgetView: React.FC = () => {
                       >
                         {m.kind === 'income' ? '+' : m.kind === 'transfer' ? '⇄ ' : '-'}
                         {formatCurrencyAmount(m.amount, entryCur, digits, lang)}
-                      </span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => deleteMoneyEntry(m.id)}
@@ -942,13 +970,17 @@ export const BudgetView: React.FC = () => {
                     key={entry.id}
                     className="flex items-center justify-between gap-3 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3.5 py-2.5 text-xs"
                   >
-                    <div>
+                    <button
+                      type="button"
+                      onClick={() => openDetail({ kind: 'money', id: entry.id })}
+                      className="text-start min-w-0 flex-1 hover:text-[var(--dl-primary-text)]"
+                    >
                       <span className="font-semibold text-[var(--dl-ink)]">{entry.title}</span>
                       <span className="ms-2 text-[var(--dl-ink-muted)] tabular-nums">
                         {formatDateLabel(entry.dueDate || entry.date, store.preferences.primaryCalendar, digits, false, lang)}
                       </span>
-                    </div>
-                    <div className="flex items-center gap-2">
+                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
                       <span className="font-mono-num font-bold text-[var(--dl-ink)]">
                         {formatCurrencyAmount(entry.amount, entry.currency ?? baseCurrency, digits, lang)}
                       </span>

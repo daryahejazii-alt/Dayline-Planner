@@ -25,6 +25,7 @@ function computeSecondsDisplay(timer: ActiveFocusTimer | null, fallbackWorkMins:
 export const FocusView: React.FC = () => {
   const {
     store,
+    openDetail,
     startFocusTimer,
     pauseFocusTimer,
     resumeFocusTimer,
@@ -245,17 +246,22 @@ export const FocusView: React.FC = () => {
               .filter((f) => !f.deletedAt)
               .slice(0, 8)
               .map((sess) => (
-                <div key={sess.id} className="flex items-center justify-between gap-2 py-2.5 text-xs">
+                <button
+                  key={sess.id}
+                  type="button"
+                  onClick={() => openDetail({ kind: 'focus', id: sess.id })}
+                  className="w-full text-start flex items-center justify-between gap-2 py-2.5 px-1 rounded-lg text-xs hover:bg-[var(--dl-surface-subtle)] transition-colors"
+                >
                   <div>
                     <div className="font-semibold text-[var(--dl-ink)]">{sess.taskTitle || t.freeFocusOpt}</div>
                     <div className="text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
                       {formatDateLabel(sess.startedAt.slice(0, 10), store.preferences.primaryCalendar, digits, false, lang)}
                     </div>
                   </div>
-                  <span className="font-mono-num font-semibold text-[var(--dl-primary-text)]">
+                  <span className="font-mono-num font-semibold text-[var(--dl-primary-text)] shrink-0">
                     {formatDigits(sess.durationMinutes, digits)} {t.minutesSuffix}
                   </span>
-                </div>
+                </button>
               ))}
           </div>
         )}
@@ -267,6 +273,7 @@ export const FocusView: React.FC = () => {
 export const HabitsView: React.FC = () => {
   const {
     store,
+    openDetail,
     createHabit,
     updateHabit,
     deleteHabit,
@@ -386,8 +393,12 @@ export const HabitsView: React.FC = () => {
               key={h.id}
               className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 flex flex-wrap items-center justify-between gap-3"
             >
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-[var(--dl-ink)]">{h.title}</div>
+              <button
+                type="button"
+                onClick={() => openDetail({ kind: 'habit', id: h.id })}
+                className="min-w-0 flex-1 text-start hover:text-[var(--dl-primary-text)]"
+              >
+                <div className="text-sm font-semibold text-[var(--dl-ink)] truncate">{h.title}</div>
                 <div className="text-[11px] text-[var(--dl-ink-muted)] mt-0.5 tabular-nums">
                   {lang === 'fa' ? 'رشته فعلی:' : 'Streak:'} {formatDigits(stats.currentStreak, digits)}d
                   <span aria-hidden="true" className="mx-1.5">·</span>
@@ -395,7 +406,7 @@ export const HabitsView: React.FC = () => {
                   <span aria-hidden="true" className="mx-1.5">·</span>
                   {formatDigits(stats.completionRate30Days, digits)}% (30d)
                 </div>
-              </div>
+              </button>
 
               <div className="flex flex-wrap items-center gap-2">
                 {h.habitType === 'numeric' ? (

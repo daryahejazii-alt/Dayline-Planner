@@ -1,11 +1,13 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   CalendarClock,
   Check,
   ChevronLeft,
   ChevronRight,
   Download,
   GraduationCap,
+  HeartPulse,
   Pill,
   Plus,
   Receipt,
@@ -32,6 +34,7 @@ import {
 import { exportDaylineToICS } from '../../core/ics';
 import {
   formatCurrencyAmount,
+  predictMenstrualCycleWindows,
   projectClassesForDateRange,
   projectMedicationDosesForDate,
 } from '../../core/planner';
@@ -44,27 +47,38 @@ import { requestGoogleCalendarScope } from '../../services/firebaseAuth';
 import { getTranslations } from '../../i18n/translations';
 import type { CalendarSystem } from '../../schema/dayline';
 import { TaskRow } from '../shared/TaskRow';
+import { TimelineView } from './TimelineView';
 
-type CalendarDomainFilter = 'all' | 'tasks' | 'deadlines' | 'classes' | 'medicine' | 'finance';
-type CalendarViewMode = 'day' | 'threeDay' | 'week' | 'month' | 'year' | 'agenda';
+type CalendarDomainFilter = 'all' | 'tasks' | 'deadlines' | 'classes' | 'medicine' | 'finance' | 'health';
+type CalendarViewMode = 'day' | 'threeDay' | 'week' | 'month' | 'year' | 'agenda' | 'schedule';
 
 export const CalendarView: React.FC = () => {
   const {
     store,
     createTask,
-    setSelectedTaskId,
+    openDetail,
+    openHealthSection,
+    openQuickAddWithDefaults,
     importIcsEvents,
     importGoogleCalendarEvents,
     exportTasksToGoogleCalendar,
     logMedicationDose,
     updatePreferences,
+    updateViewPreferences,
   } = useDayline();
 
-  const [viewMode, setViewMode] = useState<CalendarViewMode>('month');
+  const [viewMode, setViewMode] = useState<CalendarViewMode>(
+    store?.preferences.viewPreferences?.calendarMode ?? 'month'
+  );
   const [domainFilter, setDomainFilter] = useState<CalendarDomainFilter>('all');
   const [anchorIso, setAnchorIso] = useState(todayIso());
   const [calOverride, setCalOverride] = useState<CalendarSystem | null>(null);
   const [quickDateTitle, setQuickDateTitle] = useState('');
+
+  const handleSetViewMode = (mode: CalendarViewMode) => {
+    setViewMode(mode);
+    updateViewPreferences({ calendarMode: mode });
+  };
 
   // Google Calendar modal states
   const [googleModalOpen, setGoogleModalOpen] = useState(false);
@@ -96,9 +110,9 @@ export const CalendarView: React.FC = () => {
   const threeDays = useMemo(() => [anchorIso, addDaysIso(anchorIso, 1), addDaysIso(anchorIso, 2)], [anchorIso]);
   const weekdaysOrdered = getOrderedWeekdays(firstWd);
 
-  // Visible date range for classes / bills projection
+  // Visible date range for classes / bills / health projection
   const visibleRange = useMemo(() => {
-    if (viewMode === 'day') return { start: anchorIso, end: anchorIso };
+    if (viewMode === 'day' || viewMode === 'schedule') return { start: anchorIso, end: anchorIso };
     if (viewMode === 'threeDay') return { start: anchorIso, end: addDaysIso(anchorIso, 2) };
     if (viewMode === 'week') return { start: weekDays[0], end: weekDays[6] };
     if (viewMode === 'month') {
@@ -165,12 +179,54 @@ export const CalendarView: React.FC = () => {
     return map;
   }, [store]);
 
+  const exercisesByDate = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof store>['exerciseLogs']>();
+    if (!store) return map;
+    for (const ex of store.exerciseLogs ?? []) {
+      if (ex.deletedAt) continue;
+      const list = map.get(ex.date) ?? [];
+      list.push(ex);
+      map.set(ex.date, list);
+    }
+    return map;
+  }, [store]);
+
+  const healthSettings = store?.preferences.healthSettings ?? {
+    cycleTrackingEnabled: true,
+    averageCycleLengthDays: 28,
+    averagePeriodLengthDays: 5,
+    showCycleOnCalendar: true,
+    showCyclePredictions: true,
+    hideCycleDetailsPrivacy: false,
+  };
+
+  const cyclePrediction = useMemo(
+    () =>
+      predictMenstrualCycleWindows(
+        store?.menstrualCycles ?? [],
+        healthSettings,
+        visibleRange.start,
+        visibleRange.end,
+        today
+      ),
+    [store?.menstrualCycles, healthSettings, visibleRange.start, visibleRange.end, today]
+  );
+
   if (!store) return null;
 
   const selectedDayTasks = tasksByDate.get(anchorIso) ?? [];
   const selectedDayDeadlines = deadlinesByDate.get(anchorIso) ?? [];
   const selectedDayClasses = classesByDate.get(anchorIso) ?? [];
   const selectedDayBills = billsByDate.get(anchorIso) ?? [];
+  const selectedDayExercises = exercisesByDate.get(anchorIso) ?? [];
+  const selectedDayCycle = (store.menstrualCycles ?? []).find(
+    (c) =>
+      !c.deletedAt &&
+      c.startDate <= anchorIso &&
+      (c.endDate ? c.endDate >= anchorIso : addDaysIso(c.startDate, Math.max(0, healthSettings.averagePeriodLengthDays - 1)) >= anchorIso)
+  );
+  const selectedDayRecordedCycle = healthSettings.cycleTrackingEnabled && healthSettings.showCycleOnCalendar && cyclePrediction.recordedPeriodDates.has(anchorIso);
+  const selectedDayPredictedCycle = healthSettings.cycleTrackingEnabled && healthSettings.showCycleOnCalendar && cyclePrediction.predictedPeriodDates.has(anchorIso);
   const nowHHMM = `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
   const selectedDayMeds = projectMedicationDosesForDate(store.medications, store.medicationLogs, anchorIso, today, nowHHMM);
   const selectedHolidays = getRegionalHolidaysForDate(anchorIso, holidayRegion, lang);
@@ -178,7 +234,7 @@ export const CalendarView: React.FC = () => {
   const reportingCurrency = store.moneySettings.reportingCurrency ?? store.moneySettings.currency;
 
   const handleNavigate = (dir: -1 | 1) => {
-    if (viewMode === 'day') setAnchorIso((d) => addDaysIso(d, dir));
+    if (viewMode === 'day' || viewMode === 'schedule') setAnchorIso((d) => addDaysIso(d, dir));
     else if (viewMode === 'threeDay') setAnchorIso((d) => addDaysIso(d, dir * 3));
     else if (viewMode === 'week') setAnchorIso((d) => addDaysIso(d, dir * 7));
     else if (viewMode === 'year') {
@@ -351,11 +407,12 @@ export const CalendarView: React.FC = () => {
               </button>
             </div>
 
-            {/* 6 View Modes */}
+            {/* 7 View Modes including shared Hourly Schedule */}
             <div className="flex flex-wrap items-center rounded-xl bg-[var(--dl-surface-muted)] p-1" role="group" aria-label={t.viewModeAria}>
               {(
                 [
                   { id: 'day', label: t.day },
+                  { id: 'schedule', label: isFa ? 'ساعتی' : 'Schedule' },
                   { id: 'threeDay', label: t.threeDay },
                   { id: 'week', label: t.week },
                   { id: 'month', label: t.month },
@@ -366,7 +423,7 @@ export const CalendarView: React.FC = () => {
                 <button
                   key={m.id}
                   type="button"
-                  onClick={() => setViewMode(m.id)}
+                  onClick={() => handleSetViewMode(m.id)}
                   className={`rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap ${
                     viewMode === m.id ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs' : 'text-[var(--dl-ink-muted)]'
                   }`}
@@ -388,6 +445,7 @@ export const CalendarView: React.FC = () => {
                 { id: 'deadlines', label: t.filterDeadlines },
                 { id: 'classes', label: t.filterClasses },
                 { id: 'medicine', label: t.filterMeds },
+                { id: 'health', label: isFa ? 'سلامت' : 'Health' },
                 { id: 'finance', label: t.filterFinance },
               ] as const
             ).map((f) => (
@@ -467,6 +525,20 @@ export const CalendarView: React.FC = () => {
                 const altCal: CalendarSystem = activeCal === 'solar_hijri' ? 'gregorian' : 'solar_hijri';
                 const altShort = formatDateLabel(cell.iso, altCal, digits, false, lang).split(' ').slice(0, 2).join(' ');
 
+                const showHealth = domainFilter === 'all' || domainFilter === 'health';
+                const hasExercise = showHealth && (exercisesByDate.get(cell.iso)?.length ?? 0) > 0;
+                const isRecordedCycle =
+                  showHealth &&
+                  healthSettings.cycleTrackingEnabled &&
+                  healthSettings.showCycleOnCalendar &&
+                  cyclePrediction.recordedPeriodDates.has(cell.iso);
+                const isPredictedCycle =
+                  showHealth &&
+                  healthSettings.cycleTrackingEnabled &&
+                  healthSettings.showCycleOnCalendar &&
+                  !isRecordedCycle &&
+                  cyclePrediction.predictedPeriodDates.has(cell.iso);
+
                 return (
                   <button
                     key={cell.iso}
@@ -483,12 +555,32 @@ export const CalendarView: React.FC = () => {
                     }`}
                   >
                     <div className="flex items-center justify-between w-full gap-1">
-                      <span
-                        className={`text-xs font-semibold tabular-nums ${
-                          isTodayCell ? 'text-[var(--dl-primary-text)] underline' : 'text-[var(--dl-ink)]'
-                        }`}
-                      >
-                        {formatDigits(cell.dayNumber, digits)}
+                      <span className="inline-flex items-center gap-1 min-w-0">
+                        <span
+                          className={`text-xs font-semibold tabular-nums ${
+                            isTodayCell ? 'text-[var(--dl-primary-text)] underline' : 'text-[var(--dl-ink)]'
+                          }`}
+                        >
+                          {formatDigits(cell.dayNumber, digits)}
+                        </span>
+                        {isRecordedCycle && (
+                          <span
+                            className="h-2 w-2 rounded-full bg-rose-500 shrink-0"
+                            title={healthSettings.hideCycleDetailsPrivacy ? undefined : isFa ? 'دوره ثبت‌شده' : 'Recorded cycle day'}
+                          />
+                        )}
+                        {isPredictedCycle && (
+                          <span
+                            className="h-2 w-2 rounded-full border border-dashed border-rose-400 shrink-0"
+                            title={healthSettings.hideCycleDetailsPrivacy ? undefined : isFa ? 'دوره پیش‌بینی‌شده' : 'Predicted cycle window'}
+                          />
+                        )}
+                        {hasExercise && (
+                          <span
+                            className="h-2 w-2 rounded-full bg-emerald-500 shrink-0"
+                            title={isFa ? 'تمرین ورزشی' : 'Exercise logged'}
+                          />
+                        )}
                       </span>
                       {store.preferences.showDualDates && (
                         <span className="text-[10px] text-[var(--dl-ink-subtle)] tabular-nums truncate">{altShort}</span>
@@ -577,9 +669,11 @@ export const CalendarView: React.FC = () => {
             {(domainFilter === 'all' || domainFilter === 'classes') && selectedDayClasses.length > 0 && (
               <div className="space-y-1.5">
                 {selectedDayClasses.map((cls) => (
-                  <div
+                  <button
                     key={cls.occurrenceId}
-                    className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-primary-soft)] px-3 py-2 flex items-center justify-between text-xs"
+                    type="button"
+                    onClick={() => openDetail({ kind: 'class', id: cls.classId })}
+                    className="w-full text-start rounded-xl border border-[var(--dl-border)] bg-[var(--dl-primary-soft)] px-3 py-2 flex items-center justify-between text-xs hover:border-[var(--dl-primary)]"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <GraduationCap className="w-3.5 h-3.5 text-[var(--dl-primary-soft-ink)] shrink-0" />
@@ -588,31 +682,35 @@ export const CalendarView: React.FC = () => {
                     <span className="text-[11px] text-[var(--dl-primary-soft-ink)] tabular-nums shrink-0">
                       {formatDigits(cls.startTime, digits)}–{formatDigits(cls.endTime, digits)}
                     </span>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
 
             {/* Medications for selected day */}
-            {(domainFilter === 'all' || domainFilter === 'medicine') && selectedDayMeds.length > 0 && (
+            {(domainFilter === 'all' || domainFilter === 'medicine' || domainFilter === 'health') && selectedDayMeds.length > 0 && (
               <div className="space-y-1.5">
                 {selectedDayMeds.map((dose) => (
                   <div
                     key={dose.doseKey}
                     className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 flex items-center justify-between gap-2 text-xs"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => openDetail({ kind: 'medication', id: dose.medication.id })}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-start hover:underline"
+                    >
                       <Pill className="w-3.5 h-3.5 text-[var(--dl-success)] shrink-0" />
                       <span className="font-medium text-[var(--dl-ink)] truncate">
                         {dose.medication.name} ({formatDigits(dose.scheduledTime, digits)})
                       </span>
-                    </div>
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
                         logMedicationDose(dose.medication.id, dose.date, dose.scheduledTime, dose.state === 'taken' ? 'not_taken' : 'taken')
                       }
-                      className={`rounded-lg px-2 py-1 text-[10px] font-semibold ${
+                      className={`rounded-lg px-2 py-1 text-[10px] font-semibold shrink-0 ${
                         dose.state === 'taken' ? 'bg-[var(--dl-success)] text-white' : 'border border-[var(--dl-border)] text-[var(--dl-ink)]'
                       }`}
                     >
@@ -623,13 +721,68 @@ export const CalendarView: React.FC = () => {
               </div>
             )}
 
+            {/* Health (Exercise & Cycle) for selected day */}
+            {(domainFilter === 'all' || domainFilter === 'health') &&
+              (selectedDayExercises.length > 0 || selectedDayRecordedCycle || selectedDayPredictedCycle) && (
+                <div className="space-y-1.5">
+                  {selectedDayExercises.map((ex) => (
+                    <button
+                      key={ex.id}
+                      type="button"
+                      onClick={() => openDetail({ kind: 'exercise', id: ex.id })}
+                      className="w-full text-start rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 flex items-center justify-between text-xs hover:border-[var(--dl-primary)]"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Activity className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span className="font-medium text-[var(--dl-ink)] truncate">{ex.activityType}</span>
+                      </span>
+                      <span className="text-[11px] text-[var(--dl-ink-muted)] tabular-nums shrink-0">
+                        {formatDigits(ex.durationMinutes, digits)}m
+                      </span>
+                    </button>
+                  ))}
+
+                  {(selectedDayRecordedCycle || selectedDayPredictedCycle) && !healthSettings.hideCycleDetailsPrivacy && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        selectedDayCycle
+                          ? openDetail({ kind: 'cycle', id: selectedDayCycle.id })
+                          : openHealthSection('cycle', 'plan')
+                      }
+                      className="w-full text-start rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/20 px-3 py-2 flex items-center justify-between text-xs"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <HeartPulse className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                        <span className="font-medium text-[var(--dl-ink)] truncate">
+                          {selectedDayRecordedCycle
+                            ? isFa
+                              ? 'روز دوره ثبت‌شده'
+                              : 'Logged cycle day'
+                            : isFa
+                              ? 'پنجره پیش‌بینی دوره'
+                              : 'Predicted cycle window'}
+                        </span>
+                      </span>
+                      {selectedDayCycle && (
+                        <span className="text-[10px] text-rose-600 dark:text-rose-300 font-medium capitalize">
+                          {selectedDayCycle.flowLevel}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
+
             {/* Due Bills */}
             {(domainFilter === 'all' || domainFilter === 'finance') && selectedDayBills.length > 0 && (
               <div className="space-y-1.5">
                 {selectedDayBills.map((bill) => (
-                  <div
+                  <button
                     key={bill.id}
-                    className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 flex items-center justify-between text-xs"
+                    type="button"
+                    onClick={() => openDetail({ kind: 'money', id: bill.id })}
+                    className="w-full text-start rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 flex items-center justify-between text-xs hover:border-[var(--dl-primary)]"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <Receipt className="w-3.5 h-3.5 text-[var(--dl-warning)] shrink-0" />
@@ -638,7 +791,7 @@ export const CalendarView: React.FC = () => {
                     <span className="font-semibold text-[var(--dl-warning)] tabular-nums shrink-0">
                       {formatCurrencyAmount(bill.amount, bill.currency ?? reportingCurrency, digits, lang)}
                     </span>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
@@ -650,8 +803,8 @@ export const CalendarView: React.FC = () => {
                   <button
                     key={`dl-${dl.id}`}
                     type="button"
-                    onClick={() => setSelectedTaskId(dl.id)}
-                    className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 flex items-center justify-between text-xs text-start"
+                    onClick={() => openDetail({ kind: 'task', id: dl.id })}
+                    className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 flex items-center justify-between text-xs text-start hover:border-[var(--dl-primary)]"
                   >
                     <span className="font-medium text-[var(--dl-danger)] truncate">⚑ {dl.title}</span>
                     <span className="text-[10px] text-[var(--dl-ink-muted)]">{t.filterDeadlines}</span>
@@ -666,8 +819,18 @@ export const CalendarView: React.FC = () => {
                 {selectedDayTasks.length === 0 &&
                 selectedDayClasses.length === 0 &&
                 selectedDayMeds.length === 0 &&
-                selectedDayBills.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-[var(--dl-ink-muted)]">{t.noTasksForDay}</p>
+                selectedDayBills.length === 0 &&
+                selectedDayExercises.length === 0 ? (
+                  <div className="py-5 text-center space-y-2">
+                    <p className="text-xs text-[var(--dl-ink-muted)]">{t.noTasksForDay}</p>
+                    <button
+                      type="button"
+                      onClick={() => openQuickAddWithDefaults({ scheduledDate: anchorIso })}
+                      className="rounded-xl bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+                    >
+                      + {isFa ? 'افزودن به این روز' : 'Quick Add for Day'}
+                    </button>
+                  </div>
                 ) : (
                   selectedDayTasks.map((task) => <TaskRow key={task.id} task={task} compact />)
                 )}
@@ -675,6 +838,11 @@ export const CalendarView: React.FC = () => {
             )}
           </div>
         </div>
+      )}
+
+      {/* SHARED HOURLY SCHEDULE VIEW */}
+      {viewMode === 'schedule' && (
+        <TimelineView embedded embeddedDate={anchorIso} onDateChange={setAnchorIso} />
       )}
 
       {/* 3-DAY & WEEK GRID VIEWS */}
@@ -687,6 +855,9 @@ export const CalendarView: React.FC = () => {
           {(viewMode === 'threeDay' ? threeDays : weekDays).map((iso) => {
             const list = tasksByDate.get(iso) ?? [];
             const clsList = classesByDate.get(iso) ?? [];
+            const exList = exercisesByDate.get(iso) ?? [];
+            const isRecCycle = healthSettings.cycleTrackingEnabled && healthSettings.showCycleOnCalendar && cyclePrediction.recordedPeriodDates.has(iso);
+            const isPredCycle = healthSettings.cycleTrackingEnabled && healthSettings.showCycleOnCalendar && !isRecCycle && cyclePrediction.predictedPeriodDates.has(iso);
             const dInfo = formatDualDate(iso, activeCal, digits, lang);
             const isTodayCell = iso === today;
             return (
@@ -702,34 +873,55 @@ export const CalendarView: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setAnchorIso(iso);
-                    setViewMode('day');
+                    handleSetViewMode('day');
                   }}
-                  className="text-start border-b border-[var(--dl-border-soft)] pb-2"
+                  className="text-start border-b border-[var(--dl-border-soft)] pb-2 flex items-start justify-between gap-1"
                 >
-                  <div className="text-xs font-bold text-[var(--dl-ink)]">
-                    {getWeekdayName(new Date(`${iso}T12:00:00Z`).getUTCDay(), lang)}
+                  <div>
+                    <div className="text-xs font-bold text-[var(--dl-ink)]">
+                      {getWeekdayName(new Date(`${iso}T12:00:00Z`).getUTCDay(), lang)}
+                    </div>
+                    <div className="text-[11px] text-[var(--dl-ink-muted)] tabular-nums">{dInfo.primary}</div>
                   </div>
-                  <div className="text-[11px] text-[var(--dl-ink-muted)] tabular-nums">{dInfo.primary}</div>
+                  <span className="flex items-center gap-1 pt-0.5">
+                    {isRecCycle && <span className="h-2 w-2 rounded-full bg-rose-500" />}
+                    {isPredCycle && <span className="h-2 w-2 rounded-full border border-dashed border-rose-400" />}
+                    {exList.length > 0 && <span className="h-2 w-2 rounded-full bg-emerald-500" />}
+                  </span>
                 </button>
                 <div className="space-y-1.5 flex-1">
                   {(domainFilter === 'all' || domainFilter === 'classes') &&
                     clsList.map((cls) => (
-                      <div
+                      <button
                         key={cls.occurrenceId}
-                        className="rounded-lg bg-[var(--dl-primary-soft)] px-2 py-1.5 text-xs text-[var(--dl-primary-soft-ink)]"
+                        type="button"
+                        onClick={() => openDetail({ kind: 'class', id: cls.classId })}
+                        className="w-full text-start rounded-lg bg-[var(--dl-primary-soft)] px-2 py-1.5 text-xs text-[var(--dl-primary-soft-ink)] hover:opacity-90"
                       >
                         <div className="font-semibold truncate">{cls.title}</div>
                         <div className="text-[10px] tabular-nums">
                           {formatDigits(cls.startTime, digits)}–{formatDigits(cls.endTime, digits)}
                         </div>
-                      </div>
+                      </button>
+                    ))}
+                  {(domainFilter === 'all' || domainFilter === 'health') &&
+                    exList.map((ex) => (
+                      <button
+                        key={ex.id}
+                        type="button"
+                        onClick={() => openDetail({ kind: 'exercise', id: ex.id })}
+                        className="w-full text-start rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/25 px-2 py-1.5 text-xs text-emerald-800 dark:text-emerald-200"
+                      >
+                        <div className="font-medium truncate">{ex.activityType}</div>
+                        <div className="text-[10px] tabular-nums">{formatDigits(ex.durationMinutes, digits)}m</div>
+                      </button>
                     ))}
                   {(domainFilter === 'all' || domainFilter === 'tasks') &&
                     list.map((tk) => (
                       <button
                         key={tk.id}
                         type="button"
-                        onClick={() => setSelectedTaskId(tk.id)}
+                        onClick={() => openDetail({ kind: 'task', id: tk.id })}
                         className={`w-full text-start rounded-lg border px-2 py-1.5 text-xs ${
                           tk.status === 'done'
                             ? 'border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] line-through text-[var(--dl-ink-subtle)]'
@@ -761,24 +953,63 @@ export const CalendarView: React.FC = () => {
               </h2>
               <p className="text-xs text-[var(--dl-ink-muted)] tabular-nums">{dualSelected.secondary}</p>
             </div>
-            <span className="text-xs text-[var(--dl-ink-muted)] tabular-nums">
-              {t.tasksCount(formatDigits(selectedDayTasks.length, digits))}
-            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleSetViewMode('schedule')}
+                className="rounded-xl bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+              >
+                {isFa ? 'نمای ساعتی' : 'Hourly Schedule'}
+              </button>
+              <span className="text-xs text-[var(--dl-ink-muted)] tabular-nums">
+                {t.tasksCount(formatDigits(selectedDayTasks.length, digits))}
+              </span>
+            </div>
           </div>
 
           {selectedDayClasses.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {selectedDayClasses.map((cls) => (
-                <div key={cls.occurrenceId} className="rounded-xl bg-[var(--dl-primary-soft)] p-3 text-xs text-[var(--dl-primary-soft-ink)] flex items-center justify-between">
+                <button
+                  key={cls.occurrenceId}
+                  type="button"
+                  onClick={() => openDetail({ kind: 'class', id: cls.classId })}
+                  className="text-start rounded-xl bg-[var(--dl-primary-soft)] p-3 text-xs text-[var(--dl-primary-soft-ink)] flex items-center justify-between hover:opacity-90"
+                >
                   <span className="font-bold">{cls.title}</span>
                   <span className="tabular-nums">{formatDigits(cls.startTime, digits)}–{formatDigits(cls.endTime, digits)}</span>
-                </div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {selectedDayExercises.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {selectedDayExercises.map((ex) => (
+                <button
+                  key={ex.id}
+                  type="button"
+                  onClick={() => openDetail({ kind: 'exercise', id: ex.id })}
+                  className="text-start rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/60 dark:bg-emerald-950/20 p-3 text-xs flex items-center justify-between"
+                >
+                  <span className="font-semibold text-[var(--dl-ink)]">{ex.activityType}</span>
+                  <span className="tabular-nums text-[var(--dl-ink-muted)]">{formatDigits(ex.durationMinutes, digits)}m</span>
+                </button>
               ))}
             </div>
           )}
 
           {selectedDayTasks.length === 0 ? (
-            <p className="py-8 text-center text-xs text-[var(--dl-ink-muted)]">{t.noTasksInDayView}</p>
+            <div className="py-8 text-center space-y-2">
+              <p className="text-xs text-[var(--dl-ink-muted)]">{t.noTasksInDayView}</p>
+              <button
+                type="button"
+                onClick={() => openQuickAddWithDefaults({ scheduledDate: anchorIso })}
+                className="rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold"
+              >
+                + {isFa ? 'افزودن تسک یا رویداد' : 'Add Task or Event'}
+              </button>
+            </div>
           ) : (
             <div className="space-y-2.5">
               {selectedDayTasks.map((tk) => (
@@ -802,7 +1033,7 @@ export const CalendarView: React.FC = () => {
                   onClick={() => {
                     setAnchorIso(monthAnchor);
                     setCalOverride('gregorian');
-                    setViewMode('month');
+                    handleSetViewMode('month');
                   }}
                   className="text-xs font-bold text-[var(--dl-ink)] hover:text-[var(--dl-primary-text)]"
                 >
@@ -817,7 +1048,7 @@ export const CalendarView: React.FC = () => {
                         type="button"
                         onClick={() => {
                           setAnchorIso(c.iso);
-                          setViewMode('month');
+                          handleSetViewMode('month');
                         }}
                         className={`rounded py-1 text-[10px] tabular-nums ${
                           !c.inCurrentMonth
@@ -858,7 +1089,7 @@ export const CalendarView: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setAnchorIso(iso);
-                      setViewMode('day');
+                      handleSetViewMode('day');
                     }}
                     className="md:col-span-3 text-start"
                   >
@@ -870,10 +1101,15 @@ export const CalendarView: React.FC = () => {
                       <TaskRow key={tk.id} task={tk} compact />
                     ))}
                     {(classesByDate.get(iso) ?? []).map((cls) => (
-                      <div key={cls.occurrenceId} className="rounded-xl bg-[var(--dl-primary-soft)] px-3 py-2 text-xs text-[var(--dl-primary-soft-ink)] flex justify-between">
+                      <button
+                        key={cls.occurrenceId}
+                        type="button"
+                        onClick={() => openDetail({ kind: 'class', id: cls.classId })}
+                        className="w-full text-start rounded-xl bg-[var(--dl-primary-soft)] px-3 py-2 text-xs text-[var(--dl-primary-soft-ink)] flex justify-between"
+                      >
                         <span className="font-semibold">{cls.title}</span>
                         <span className="tabular-nums">{formatDigits(cls.startTime, digits)}–{formatDigits(cls.endTime, digits)}</span>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 </div>

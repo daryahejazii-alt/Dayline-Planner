@@ -73,18 +73,38 @@ function snapMinutes(rawMin: number, minBound: number, maxBound: number): number
   return Math.max(minBound, Math.min(maxBound, snapped));
 }
 
-export const TimelineView: React.FC = () => {
+export interface TimelineViewProps {
+  embedded?: boolean;
+  embeddedDate?: string;
+  onDateChange?: (iso: string) => void;
+}
+
+export const TimelineView: React.FC<TimelineViewProps> = ({
+  embedded = false,
+  embeddedDate,
+  onDateChange,
+}) => {
   const {
     store,
     setTaskStatus,
     updateTask,
     setSelectedTaskId,
+    openDetail,
     openQuickAddWithDefaults,
     applySmartScheduleProposals,
     logMedicationDose,
   } = useDayline();
 
-  const [selectedDate, setSelectedDate] = useState(todayIso());
+  const [localDate, setLocalDate] = useState(todayIso());
+  const selectedDate = embeddedDate ?? localDate;
+  const setSelectedDate = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      const resolved = typeof next === 'function' ? next(selectedDate) : next;
+      setLocalDate(resolved);
+      onDateChange?.(resolved);
+    },
+    [onDateChange, selectedDate]
+  );
   const [nowMinutes, setNowMinutes] = useState(() => {
     const d = new Date();
     return d.getHours() * 60 + d.getMinutes();
@@ -488,10 +508,17 @@ export const TimelineView: React.FC = () => {
       {/* Header & Date Controls */}
       <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <Clock className="w-5 h-5 text-[var(--dl-primary-text)]" />
-            <h1 className="text-lg font-bold text-[var(--dl-ink)]">{t.title}</h1>
-          </div>
+          {!embedded ? (
+            <div className="flex items-center gap-2">
+              <Clock className="w-5 h-5 text-[var(--dl-primary-text)]" />
+              <h1 className="text-lg font-bold text-[var(--dl-ink)]">{t.title}</h1>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-[var(--dl-primary-text)]" />
+              <span className="text-sm font-bold text-[var(--dl-ink)]">{t.title}</span>
+            </div>
+          )}
           <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
             {dual.primary}
             {prefs.showDualDates && <span className="ms-2 opacity-80">({dual.secondary})</span>}
@@ -532,33 +559,37 @@ export const TimelineView: React.FC = () => {
             <span>{t.drawModeBtn}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setSelectedDate((d) => addDaysIso(d, -1))}
-            aria-label={t.prevDay}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
-          >
-            <ChevronLeft className="w-4 h-4 rtl:rotate-180" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setSelectedDate(today)}
-            className={`rounded-lg border px-3 h-9 text-xs font-medium transition-colors ${
-              isToday
-                ? 'border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
-                : 'border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]'
-            }`}
-          >
-            {t.todayBtn}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSelectedDate((d) => addDaysIso(d, 1))}
-            aria-label={t.nextDay}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
-          >
-            <ChevronRight className="w-4 h-4 rtl:rotate-180" />
-          </button>
+          {!embedded && (
+            <>
+              <button
+                type="button"
+                onClick={() => setSelectedDate((d) => addDaysIso(d, -1))}
+                aria-label={t.prevDay}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
+              >
+                <ChevronLeft className="w-4 h-4 rtl:rotate-180" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedDate(today)}
+                className={`rounded-lg border px-3 h-9 text-xs font-medium transition-colors ${
+                  isToday
+                    ? 'border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
+                    : 'border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]'
+                }`}
+              >
+                {t.todayBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedDate((d) => addDaysIso(d, 1))}
+                aria-label={t.nextDay}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
+              >
+                <ChevronRight className="w-4 h-4 rtl:rotate-180" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -568,7 +599,13 @@ export const TimelineView: React.FC = () => {
           {projectedMeds.map((dose) => (
             <div key={dose.doseKey} className="inline-flex items-center gap-2 text-[var(--dl-ink)]">
               <Pill className="w-3.5 h-3.5 text-[var(--dl-success)]" />
-              <span className="font-medium">{dose.medication.name}</span>
+              <button
+                type="button"
+                onClick={() => openDetail({ kind: 'medication', id: dose.medication.id })}
+                className="font-medium hover:text-[var(--dl-primary-text)] hover:underline"
+              >
+                {dose.medication.name}
+              </button>
               <span className="font-mono-num text-[var(--dl-ink-muted)]">{formatDigits(dose.scheduledTime, digits)}</span>
               <button
                 type="button"
@@ -584,13 +621,18 @@ export const TimelineView: React.FC = () => {
             </div>
           ))}
           {dueBills.map((bill) => (
-            <div key={bill.id} className="inline-flex items-center gap-1.5 text-[var(--dl-ink)]">
+            <button
+              key={bill.id}
+              type="button"
+              onClick={() => openDetail({ kind: 'money', id: bill.id })}
+              className="inline-flex items-center gap-1.5 text-[var(--dl-ink)] hover:text-[var(--dl-primary-text)]"
+            >
               <Receipt className="w-3.5 h-3.5 text-[var(--dl-warning)]" />
               <span className="font-medium">{bill.title}</span>
               <span className="font-mono-num text-[var(--dl-ink-muted)]">
                 ({t.billDueLabel}: {formatCurrencyAmount(bill.amount, bill.currency ?? store.moneySettings.currency, digits, lang)})
               </span>
-            </div>
+            </button>
           ))}
         </div>
       )}
@@ -816,9 +858,14 @@ export const TimelineView: React.FC = () => {
                 const topPx = (cStart - windowStartMin) * PX_PER_MINUTE + 2;
                 const heightPx = Math.max(36, (cEnd - cStart) * PX_PER_MINUTE - 4);
                 return (
-                  <div
+                  <button
                     key={cls.occurrenceId}
+                    type="button"
                     data-block-interactive="true"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openDetail({ kind: 'class', id: cls.classId });
+                    }}
                     style={{
                       top: `${topPx}px`,
                       height: `${heightPx}px`,
@@ -826,7 +873,7 @@ export const TimelineView: React.FC = () => {
                       width: 'calc(100% - 12px)',
                       borderColor: `${cls.color}66`,
                     }}
-                    className="absolute z-[8] rounded-xl border bg-[var(--dl-surface)] overflow-hidden shadow-xs"
+                    className="absolute z-[8] rounded-xl border bg-[var(--dl-surface)] overflow-hidden shadow-xs text-start hover:ring-1 hover:ring-[var(--dl-primary)] transition-shadow"
                   >
                     <div
                       className="h-full w-full px-3 py-1.5 flex items-start justify-between gap-2"
@@ -846,7 +893,7 @@ export const TimelineView: React.FC = () => {
                       </div>
                       <Lock className="w-3 h-3 text-[var(--dl-ink-muted)] shrink-0 mt-0.5" />
                     </div>
-                  </div>
+                  </button>
                 );
               })}
 

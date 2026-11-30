@@ -167,7 +167,10 @@ const DaylineShell: React.FC = () => {
         : t.shell.synced;
 
   return (
-    <div className="min-h-screen bg-[var(--dl-bg)] text-[var(--dl-ink)] dark:tracking-[0.005em] flex flex-col md:flex-row transition-colors duration-150">
+    <div
+      data-density={store.preferences.densityMode ?? 'compact'}
+      className="min-h-screen bg-[var(--dl-bg)] text-[var(--dl-ink)] dark:tracking-[0.005em] flex flex-col md:flex-row transition-colors duration-150"
+    >
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:w-64 md:shrink-0 md:flex-col md:justify-between border-e border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 sticky top-0 h-screen print:hidden">
         <div className="space-y-6">

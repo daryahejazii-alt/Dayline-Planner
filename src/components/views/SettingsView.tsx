@@ -6,6 +6,7 @@ import {
   ArrowRight,
   ArrowUp,
   BarChart3,
+  Bell,
   CalendarClock,
   CheckCircle2,
   Cloud,
@@ -14,17 +15,20 @@ import {
   Eye,
   EyeOff,
   GraduationCap,
+  HeartPulse,
   LayoutGrid,
   ListChecks,
   LogOut,
   Mail,
   Palette,
-  Pill,
+  PencilLine,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
   Tag as TagIcon,
+  Timer,
   Trash2,
   Upload,
   UserCheck,
@@ -33,9 +37,16 @@ import { useDayline, type SettingsSection } from '../../state/DaylineContext';
 import { formatDateLabel, formatDigits } from '../../core/calendar';
 import { getTranslations } from '../../i18n/translations';
 import { PWAInstallButton } from '../pwa/PWABanners';
-import { ClassesModuleView, ListsModuleView, MedicineModuleView, TagsManagerView } from './PersonalModules';
+import { ClassesModuleView, ListsModuleView, TagsManagerView } from './PersonalModules';
+import { HealthModuleView } from './HealthModuleView';
 import { AnalyticsView } from './AnalyticsView';
-import type { LegacyV30Backup } from '../../schema/dayline';
+import {
+  DEFAULT_PLANNER_MODULES,
+  type DensityMode,
+  type LegacyV30Backup,
+  type PlannerModuleConfig,
+  type SwipeAction,
+} from '../../schema/dayline';
 
 const NAVY_PRESETS = [
   { hex: '#142D50', label: 'Navy' },
@@ -55,7 +66,11 @@ export const SettingsView: React.FC = () => {
     settingsSection,
     setSettingsSection,
     setActiveTab,
+    openPlannerSection,
+    openInsights,
     updatePreferences,
+    updatePlannerModules,
+    resetPlannerModulesDefault,
     requestEmailOtp,
     verifyEmailOtpCode,
     signInWithGoogle,
@@ -119,7 +134,7 @@ export const SettingsView: React.FC = () => {
     items: Array<{ id: SettingsSection; title: string; subtitle: string; icon: React.ReactNode }>;
   }> = [
     {
-      groupTitle: t.groupAccountPrefs,
+      groupTitle: isFa ? 'حساب کاربری و تنظیمات پایه' : 'Account & Preferences',
       items: [
         {
           id: 'account',
@@ -129,31 +144,31 @@ export const SettingsView: React.FC = () => {
         },
         {
           id: 'appearance',
-          title: isFa ? 'ظاهر، زبان و رنگ‌ها' : 'Appearance & Language',
-          subtitle: isFa ? 'تم روشن/تاریک، سرمه‌ای، شمسی/میلادی' : 'Theme, Navy accent, language & dual calendar',
+          title: isFa ? 'ظاهر، تراکم و ژست‌ها' : 'Appearance, Density & Gestures',
+          subtitle: isFa ? 'تم، تراکم نمایش، ژست‌های لمسی، زبان و تقویم' : 'Theme, Navy accent, compact density, swipes & dual calendar',
           icon: <Palette className="w-5 h-5" />,
         },
         {
-          id: 'dashboard',
-          title: isFa ? 'چیدمان داشبورد امروز' : 'Dashboard Layout',
-          subtitle: isFa ? 'نمایش یا ترتیب ماژول‌های صفحه امروز' : 'Reorder and toggle Today screen modules',
-          icon: <LayoutGrid className="w-5 h-5" />,
+          id: 'notifications',
+          title: isFa ? 'اعلان‌ها و یادآورها' : 'Notifications & Reminders',
+          subtitle: isFa ? 'بازه ددلاین، یادآور مرور و همگام‌سازی خودکار' : 'Deadline lookahead, review reminders & auto-sync',
+          icon: <Bell className="w-5 h-5" />,
         },
         {
-          id: 'scheduling',
-          title: isFa ? 'ساعات کاری و قوانین زمان‌بندی' : 'Scheduling & Focus Defaults',
-          subtitle: isFa ? 'ظرفیت روزانه، استراحت، تعطیلات و پومودورو' : 'Work hours, daily capacity, holidays & focus',
-          icon: <SlidersHorizontal className="w-5 h-5" />,
+          id: 'sync',
+          title: isFa ? 'همگام‌سازی و رفع تداخل' : 'Cloud Sync & Devices',
+          subtitle: isFa ? 'وضعیت صف تغییرات و مدیریت دستگاه‌ها' : 'Outbox queue, HLC conflicts & devices',
+          icon: <Cloud className="w-5 h-5" />,
         },
       ],
     },
     {
-      groupTitle: t.groupPersonalMgmt,
+      groupTitle: isFa ? 'مدیریت شخصی' : 'Personal Management',
       items: [
         {
           id: 'tags',
           title: isFa ? 'مدیریت برچسب‌ها' : 'Centralized Tags',
-          subtitle: isFa ? 'ایجاد و ویرایش برچسب‌های تمام بخش‌ها' : 'Tags across tasks, budget, habits & lists',
+          subtitle: isFa ? 'ایجاد و ویرایش برچسب‌های تمام بخش‌ها' : 'Tags across tasks, finance, health, habits & lists',
           icon: <TagIcon className="w-5 h-5" />,
         },
         {
@@ -163,38 +178,67 @@ export const SettingsView: React.FC = () => {
           icon: <GraduationCap className="w-5 h-5" />,
         },
         {
-          id: 'medicine',
-          title: isFa ? 'یادآور و ثبت دارو' : 'Medicine & Doses',
-          subtitle: isFa ? 'برنامه دوز روزانه و پیگیری مصرف' : 'Non-diagnostic dose reminders & log',
-          icon: <Pill className="w-5 h-5" />,
+          id: 'health',
+          title: isFa ? 'سلامت، دارو و چرخه' : 'Health & Medicine',
+          subtitle: isFa ? 'یادآور دارو، تمرین ورزشی، چرخه و ورود داده' : 'Medicine, exercise, menstrual cycle & data import',
+          icon: <HeartPulse className="w-5 h-5" />,
         },
         {
           id: 'lists',
           title: isFa ? 'لیست‌های تکرارپذیر' : 'Reusable Lists',
-          subtitle: isFa ? 'چک‌لیست سفر، خرید و روتین‌ها' : 'Packing, shopping & routine checklists',
+          subtitle: isFa ? 'چک‌لیست سفر، خرید، قالب‌ها و روتین‌ها' : 'Packing, shopping, templates & routine checklists',
           icon: <ListChecks className="w-5 h-5" />,
         },
       ],
     },
     {
-      groupTitle: t.groupProductivityData,
+      groupTitle: isFa ? 'بهره‌وری و برنامه‌ریزی' : 'Productivity',
       items: [
         {
           id: 'analytics',
-          title: isFa ? 'تحلیل عملکرد و مرورها' : 'Analytics & Reviews',
-          subtitle: isFa ? 'نمودارها، اوج ساعات کاری و گزارش PDF' : 'Trends, heatmaps, coach & structured reviews',
+          title: isFa ? 'تحلیل عملکرد و گزارش‌ها' : 'Analytics & Insights',
+          subtitle: isFa ? 'نمای یکپارچه عملکرد، پروژه‌ها، سلامت و مالی' : 'Overview, productivity, health & finance analytics',
           icon: <BarChart3 className="w-5 h-5" />,
         },
         {
-          id: 'sync',
-          title: isFa ? 'همگام‌سازی و رفع تداخل' : 'Cloud Sync & Conflicts',
-          subtitle: isFa ? 'وضعیت صف تغییرات و مدیریت دستگاه‌ها' : 'Outbox queue, HLC conflicts & devices',
-          icon: <Cloud className="w-5 h-5" />,
+          id: 'dashboard',
+          title: isFa ? 'چیدمان داشبورد امروز' : 'Dashboard Layout',
+          subtitle: isFa ? 'نمایش یا ترتیب ماژول‌های صفحه امروز' : 'Reorder and toggle Today screen modules',
+          icon: <LayoutGrid className="w-5 h-5" />,
         },
         {
+          id: 'planner_layout',
+          title: isFa ? 'شخصی‌سازی مرکز برنامه‌ریزی' : 'Planner Hub Layout',
+          subtitle: isFa ? 'چیدمان و نمایش/مخفی کردن بخش‌های مرکز برنامه‌ریزی' : 'Reorder, hide/show & reset Planner modules',
+          icon: <SlidersHorizontal className="w-5 h-5" />,
+        },
+        {
+          id: 'scheduling',
+          title: isFa ? 'ساعات کاری و قوانین زمان‌بندی' : 'Scheduling & Capacity',
+          subtitle: isFa ? 'ظرفیت روزانه، ساعات کاری و تعطیلات تقویم' : 'Work hours, daily capacity & regional holidays',
+          icon: <SlidersHorizontal className="w-5 h-5" />,
+        },
+        {
+          id: 'focus_prefs',
+          title: isFa ? 'تنظیمات تایمر تمرکز' : 'Focus Preferences',
+          subtitle: isFa ? 'مدت پیش‌فرض کار، استراحت و فاصله بین بلوک‌ها' : 'Default Pomodoro duration, breaks & buffers',
+          icon: <Timer className="w-5 h-5" />,
+        },
+        {
+          id: 'review_prefs',
+          title: isFa ? 'تنظیمات مرورهای شخصی' : 'Review Preferences',
+          subtitle: isFa ? 'یادآور مرور ساختاریافته و دسترسی سریع به گزارش‌ها' : 'Structured daily/weekly/monthly review defaults',
+          icon: <PencilLine className="w-5 h-5" />,
+        },
+      ],
+    },
+    {
+      groupTitle: isFa ? 'اتصالات و پشتیبان‌گیری' : 'Integrations',
+      items: [
+        {
           id: 'integrations',
-          title: isFa ? 'پشتیبان‌گیری، مهاجرت و تقویم' : 'Backups, Migration & Calendars',
-          subtitle: isFa ? 'بکاپ JSON، انتقال v30، ICS و تقویم گوگل' : 'Checksum JSON, v30 migration, ICS & Google',
+          title: isFa ? 'تقویم گوگل، بکاپ و مهاجرت' : 'Integrations, Backups & Migration',
+          subtitle: isFa ? 'اتصال تقویم گوگل، ICS، بکاپ JSON و انتقال v30' : 'Google Calendar, .ics, checksum JSON & v30 migration',
           icon: <DatabaseBackup className="w-5 h-5" />,
         },
       ],
@@ -268,6 +312,49 @@ export const SettingsView: React.FC = () => {
     a.download = `dayline-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const normalizedPlannerModules: PlannerModuleConfig[] = (() => {
+    const existing = store.preferences.plannerModules?.length
+      ? store.preferences.plannerModules
+      : DEFAULT_PLANNER_MODULES;
+    const map = new Map<string, PlannerModuleConfig>();
+    existing.forEach((m) => {
+      const id = m.id === 'budget' ? 'finance' : m.id;
+      if (!map.has(id)) map.set(id, { ...m, id });
+    });
+    DEFAULT_PLANNER_MODULES.forEach((def, idx) => {
+      if (!map.has(def.id)) map.set(def.id, { ...def, order: existing.length + idx });
+    });
+    return Array.from(map.values()).sort((a, b) => a.order - b.order);
+  })();
+
+  const movePlannerModulePref = (idx: number, dir: -1 | 1) => {
+    const targetIdx = idx + dir;
+    if (targetIdx < 0 || targetIdx >= normalizedPlannerModules.length) return;
+    const swapped = [...normalizedPlannerModules];
+    const tmp = swapped[idx];
+    swapped[idx] = swapped[targetIdx];
+    swapped[targetIdx] = tmp;
+    updatePlannerModules(swapped.map((m, i) => ({ ...m, order: i })));
+  };
+
+  const PLANNER_MODULE_NAMES: Record<string, { en: string; fa: string }> = {
+    master_planner: { en: 'Master Planner', fa: 'برنامه‌ریز جامع' },
+    projects: { en: 'Projects', fa: 'پروژه‌ها' },
+    goals: { en: 'Goals Tree', fa: 'درخت اهداف' },
+    finance: { en: 'Finance', fa: 'امور مالی' },
+    focus: { en: 'Focus', fa: 'تمرکز' },
+    health: { en: 'Health & Medicine', fa: 'سلامت و دارو' },
+    habits: { en: 'Habits', fa: 'عادت‌ها' },
+    reviews: { en: 'Reviews', fa: 'مرورها' },
+    seasons: { en: 'Seasons', fa: 'فصل‌ها' },
+    coach: { en: 'Coach', fa: 'مربی' },
+    wontdo: { en: "Won't do", fa: 'آرشیو' },
+    deadlines: { en: 'Deadlines', fa: 'ددلاین‌ها' },
+    inbox: { en: 'Inbox', fa: 'صندوق ورودی' },
+    lists: { en: 'Lists', fa: 'لیست‌ها' },
+    templates: { en: 'Templates', fa: 'قالب‌ها' },
   };
 
   const moveDashboardModule = (idx: number, dir: -1 | 1) => {
@@ -728,6 +815,68 @@ export const SettingsView: React.FC = () => {
             />
             <span>{t.showDualDatesLabel}</span>
           </label>
+
+          {/* Density Mode & Mobile Swipe Gestures */}
+          <div className="pt-4 border-t border-[var(--dl-border-soft)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
+            <div>
+              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                {isFa ? 'تراکم نمایش (Density)' : 'UI Density'}
+              </label>
+              <select
+                data-testid="pref-density-select"
+                value={store.preferences.densityMode ?? 'compact'}
+                onChange={(e) => updatePreferences({ densityMode: e.target.value as DensityMode })}
+                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
+              >
+                <option value="compact">{isFa ? 'فشرده (پیش‌فرض)' : 'Compact (Default)'}</option>
+                <option value="comfortable">{isFa ? 'راحت / بازتر' : 'Comfortable'}</option>
+              </select>
+            </div>
+
+            <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer min-h-[42px]">
+              <input
+                type="checkbox"
+                checked={store.preferences.swipeActionsEnabled ?? true}
+                onChange={(e) => updatePreferences({ swipeActionsEnabled: e.target.checked })}
+                className="h-4 w-4 accent-[var(--dl-primary)]"
+              />
+              <span>{isFa ? 'فعال‌سازی کشیدن (Swipe) در موبایل' : 'Enable mobile swipe gestures'}</span>
+            </label>
+
+            <div>
+              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                {isFa ? 'عملکرد کشیدن به راست' : 'Swipe right action'}
+              </label>
+              <select
+                value={store.preferences.swipeRightAction ?? 'complete'}
+                disabled={store.preferences.swipeActionsEnabled === false}
+                onChange={(e) => updatePreferences({ swipeRightAction: e.target.value as SwipeAction })}
+                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs min-h-[42px] disabled:opacity-50"
+              >
+                <option value="complete">{isFa ? 'تکمیل کار' : 'Complete'}</option>
+                <option value="tomorrow">{isFa ? 'انتقال به فردا' : 'Move to Tomorrow'}</option>
+                <option value="archive">{isFa ? 'بایگانی' : 'Archive'}</option>
+                <option value="none">{isFa ? 'غیرفعال' : 'None'}</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                {isFa ? 'عملکرد کشیدن به چپ' : 'Swipe left action'}
+              </label>
+              <select
+                value={store.preferences.swipeLeftAction ?? 'tomorrow'}
+                disabled={store.preferences.swipeActionsEnabled === false}
+                onChange={(e) => updatePreferences({ swipeLeftAction: e.target.value as SwipeAction })}
+                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs min-h-[42px] disabled:opacity-50"
+              >
+                <option value="tomorrow">{isFa ? 'انتقال به فردا' : 'Move to Tomorrow'}</option>
+                <option value="complete">{isFa ? 'تکمیل کار' : 'Complete'}</option>
+                <option value="archive">{isFa ? 'بایگانی' : 'Archive'}</option>
+                <option value="none">{isFa ? 'غیرفعال' : 'None'}</option>
+              </select>
+            </div>
+          </div>
         </div>
       )}
 
@@ -913,10 +1062,232 @@ export const SettingsView: React.FC = () => {
         </div>
       )}
 
+      {/* NOTIFICATIONS & REMINDERS */}
+      {settingsSection === 'notifications' && (
+        <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
+          <div>
+            <h2 className="text-base font-bold text-[var(--dl-ink)]">
+              {isFa ? 'تنظیمات اعلان‌ها و یادآورها' : 'Notifications & Reminders'}
+            </h2>
+            <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
+              {isFa
+                ? 'تنظیم بازه هشدار ددلاین‌ها، یادآور مرور و همگام‌سازی خودکار تقویم.'
+                : 'Configure deadline lookahead alerts, structured review prompts, and background calendar sync.'}
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                {isFa ? 'بازه ددلاین پیش‌رو (روز)' : 'Deadline alert lookahead (days)'}
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={store.preferences.deadlineHorizonDays}
+                onChange={(e) => updatePreferences({ deadlineHorizonDays: Math.min(30, Math.max(1, Number(e.target.value) || 7)) })}
+                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm tabular-nums min-h-[42px]"
+              />
+            </div>
+            <div className="space-y-2.5 pt-2">
+              <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={store.preferences.reviewPromptEnabled}
+                  onChange={(e) => updatePreferences({ reviewPromptEnabled: e.target.checked })}
+                  className="h-4 w-4 accent-[var(--dl-primary)]"
+                />
+                <span>{isFa ? 'نمایش یادآور مرور روزانه/هفتگی' : 'Enable structured review reminders'}</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={store.preferences.googleCalendarAutoSync}
+                  onChange={(e) => updatePreferences({ googleCalendarAutoSync: e.target.checked })}
+                  className="h-4 w-4 accent-[var(--dl-primary)]"
+                />
+                <span>{isFa ? 'همگام‌سازی خودکار با تقویم گوگل در هنگام اتصال' : 'Auto-sync connected Google Calendar'}</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PLANNER HUB LAYOUT */}
+      {settingsSection === 'planner_layout' && (
+        <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-[var(--dl-ink)]">
+                {isFa ? 'شخصی‌سازی ماژول‌های مرکز برنامه‌ریزی' : 'Customize Planner Hub Layout'}
+              </h2>
+              <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
+                {isFa
+                  ? 'بخش‌های مرکز برنامه‌ریزی را مرتب یا مخفی کنید؛ مخفی‌کردن هیچ داده‌ای را حذف نمی‌کند.'
+                  : 'Reorder or hide Planner Hub modules. Hiding a module never deletes its records.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={resetPlannerModulesDefault}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs font-semibold text-[var(--dl-ink)] hover:border-[var(--dl-primary)]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{isFa ? 'بازنشانی پیش‌فرض' : 'Restore Default'}</span>
+            </button>
+          </div>
+          <div className="space-y-2">
+            {normalizedPlannerModules.map((mod, idx, arr) => {
+              const labelObj = PLANNER_MODULE_NAMES[mod.id];
+              return (
+                <div
+                  key={mod.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3.5 py-2.5"
+                >
+                  <span className="text-xs font-semibold text-[var(--dl-ink)]">
+                    {labelObj ? (isFa ? labelObj.fa : labelObj.en) : mod.id}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => movePlannerModulePref(idx, -1)}
+                      aria-label="Move module up"
+                      className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] p-1.5 text-[var(--dl-ink-muted)] disabled:opacity-30"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === arr.length - 1}
+                      onClick={() => movePlannerModulePref(idx, 1)}
+                      aria-label="Move module down"
+                      className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] p-1.5 text-[var(--dl-ink-muted)] disabled:opacity-30"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePlannerModules(
+                          normalizedPlannerModules.map((m, i) =>
+                            m.id === mod.id ? { ...m, visible: !m.visible, order: i } : { ...m, order: i }
+                          )
+                        )
+                      }
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium ${
+                        mod.visible
+                          ? 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
+                          : 'border border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink-muted)]'
+                      }`}
+                    >
+                      {mod.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                      <span>{mod.visible ? (isFa ? 'فعال' : 'Visible') : isFa ? 'مخفی' : 'Hidden'}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* FOCUS PREFERENCES */}
+      {settingsSection === 'focus_prefs' && (
+        <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
+          <h2 className="text-base font-bold text-[var(--dl-ink)]">
+            {isFa ? 'تنظیمات پیش‌فرض تایمر تمرکز' : 'Focus Timer Preferences'}
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                {isFa ? 'مدت پیش‌فرض کار (دقیقه)' : 'Default Focus work (min)'}
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={180}
+                value={store.preferences.defaultFocusWorkMinutes}
+                onChange={(e) => updatePreferences({ defaultFocusWorkMinutes: Math.min(180, Math.max(5, Number(e.target.value) || 25)) })}
+                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm tabular-nums min-h-[42px]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                {isFa ? 'مدت استراحت پیش‌فرض (دقیقه)' : 'Default Break (min)'}
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={60}
+                value={store.preferences.defaultFocusBreakMinutes}
+                onChange={(e) => updatePreferences({ defaultFocusBreakMinutes: Math.min(60, Math.max(1, Number(e.target.value) || 5)) })}
+                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm tabular-nums min-h-[42px]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                {isFa ? 'استراحت بین بلوک‌ها (دقیقه)' : 'Buffer between blocks (min)'}
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={60}
+                step={5}
+                value={store.preferences.breakMinutesBetweenTasks}
+                onChange={(e) => updatePreferences({ breakMinutesBetweenTasks: Math.min(60, Math.max(0, Number(e.target.value) || 0)) })}
+                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm tabular-nums min-h-[42px]"
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => openPlannerSection('focus')}
+            className="rounded-xl bg-[var(--dl-primary-soft)] px-4 py-2 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+          >
+            {isFa ? 'باز کردن تایمر تمرکز' : 'Open Focus Timer'}
+          </button>
+        </div>
+      )}
+
+      {/* REVIEW PREFERENCES */}
+      {settingsSection === 'review_prefs' && (
+        <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
+          <h2 className="text-base font-bold text-[var(--dl-ink)]">
+            {isFa ? 'تنظیمات مرورهای ساختاریافته' : 'Review Preferences'}
+          </h2>
+          <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={store.preferences.reviewPromptEnabled}
+              onChange={(e) => updatePreferences({ reviewPromptEnabled: e.target.checked })}
+              className="h-4 w-4 accent-[var(--dl-primary)]"
+            />
+            <span>{isFa ? 'نمایش پیشنهادهای مرور روزانه، هفتگی و ماهانه' : 'Enable daily, weekly & monthly review prompts'}</span>
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => openPlannerSection('reviews')}
+              className="rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white"
+            >
+              {isFa ? 'باز کردن بخش مرورها' : 'Open Reviews'}
+            </button>
+            <button
+              type="button"
+              onClick={openInsights}
+              className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-4 py-2 text-xs font-semibold text-[var(--dl-ink)]"
+            >
+              {isFa ? 'باز کردن تحلیل‌ها' : 'Open Analytics'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 5–9: PERSONAL MODULES & ANALYTICS */}
       {settingsSection === 'tags' && <TagsManagerView />}
       {settingsSection === 'classes' && <ClassesModuleView />}
-      {settingsSection === 'medicine' && <MedicineModuleView />}
+      {(settingsSection === 'health' || settingsSection === 'medicine') && <HealthModuleView embeddedFromSettings />}
       {settingsSection === 'lists' && <ListsModuleView />}
       {settingsSection === 'analytics' && <AnalyticsView embedded />}
 

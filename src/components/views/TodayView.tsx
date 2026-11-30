@@ -27,7 +27,7 @@ import {
   projectMedicationDosesForDate,
 } from '../../core/planner';
 import { analyzeAndProposeSchedule, type ScheduleProposalItem } from '../../core/scheduler';
-import { DEFAULT_DASHBOARD_MODULES } from '../../schema/dayline';
+import { DEFAULT_DASHBOARD_MODULES, type CompletedVisibility } from '../../schema/dayline';
 import { getTranslations } from '../../i18n/translations';
 import { TaskRow } from '../shared/TaskRow';
 
@@ -46,6 +46,9 @@ export const TodayView: React.FC = () => {
     setActiveTab,
     openPlannerSection,
     openSettingsSection,
+    openDetail,
+    openQuickAddWithDefaults,
+    updateViewPreferences,
     setAiModalOpen,
   } = useDayline();
 
@@ -53,6 +56,7 @@ export const TodayView: React.FC = () => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [smartModalOpen, setSmartModalOpen] = useState(false);
   const [chosenProposalIds, setChosenProposalIds] = useState<Record<string, boolean>>({});
+  const [showCollapsedDone, setShowCollapsedDone] = useState(false);
 
   const today = todayIso();
   const tomorrow = addDaysIso(today, 1);
@@ -207,12 +211,30 @@ export const TodayView: React.FC = () => {
     setSmartModalOpen(false);
   };
 
+  const completedVisibility: CompletedVisibility =
+    preferences.viewPreferences?.completedVisibility ?? 'show_all';
+
+  const visibleOtherTodayTasks =
+    completedVisibility === 'hide_completed'
+      ? otherTodayTasks.filter((tk) => tk.status === 'pending')
+      : completedVisibility === 'completed_only'
+        ? otherTodayTasks.filter((tk) => tk.status !== 'pending')
+        : completedVisibility === 'collapse_completed'
+          ? otherTodayTasks.filter((tk) => tk.status === 'pending')
+          : otherTodayTasks;
+
+  const collapsedDoneTodayTasks =
+    completedVisibility === 'collapse_completed'
+      ? otherTodayTasks.filter((tk) => tk.status !== 'pending')
+      : [];
+
   // Unified hourly preview items (tasks + classes + medications) filtered from current hour - 1 forward
   const minPreviewTime = `${String(Math.max(0, hr - 1)).padStart(2, '0')}:00`;
   const hourlyPreviewItems = [
     ...timedTasks.map((tk) => ({
       id: `tk-${tk.id}`,
-      kind: 'task' as const,
+      entityKind: 'task' as const,
+      entityId: tk.id,
       title: tk.title,
       startTime: tk.startTime ?? '00:00',
       endTime: tk.endTime,
@@ -221,7 +243,8 @@ export const TodayView: React.FC = () => {
     })),
     ...todayClasses.map((cls) => ({
       id: `cls-${cls.occurrenceId}`,
-      kind: 'class' as const,
+      entityKind: 'class' as const,
+      entityId: cls.classId,
       title: cls.title,
       startTime: cls.startTime,
       endTime: cls.endTime,
@@ -230,7 +253,8 @@ export const TodayView: React.FC = () => {
     })),
     ...todayMedDoses.map((dose) => ({
       id: `med-${dose.doseKey}`,
-      kind: 'med' as const,
+      entityKind: 'medication' as const,
+      entityId: dose.medication.id,
       title: `${dose.medication.name}${dose.medication.dosage ? ` (${dose.medication.dosage})` : ''}`,
       startTime: dose.scheduledTime,
       endTime: null as string | null,
@@ -431,9 +455,17 @@ export const TodayView: React.FC = () => {
             </div>
 
             {mainThreeTasks.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-4 text-xs text-[var(--dl-ink-muted)] text-center">
-                {t.mainThreeEmpty}
-              </p>
+              <div className="rounded-xl border border-dashed border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-4 text-center space-y-2">
+                <p className="text-xs text-[var(--dl-ink-muted)]">{t.mainThreeEmpty}</p>
+                <button
+                  type="button"
+                  onClick={() => openQuickAddWithDefaults({ scheduledDate: today })}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'fa' ? 'افزودن اولویت' : 'Quick Add Priority'}</span>
+                </button>
+              </div>
             ) : (
               <div className="space-y-2">
                 {mainThreeTasks.map((task) => (
@@ -468,7 +500,12 @@ export const TodayView: React.FC = () => {
             ) : (
               <div className="divide-y divide-[var(--dl-border-soft)]">
                 {upcomingDeadlines.map((d) => (
-                  <div key={`${d.kind}-${d.id}`} className="flex items-center justify-between gap-2 py-2 text-xs">
+                  <button
+                    key={`${d.kind}-${d.id}`}
+                    type="button"
+                    onClick={() => openDetail({ kind: d.kind, id: d.id })}
+                    className="w-full flex items-center justify-between gap-2 py-2 px-1 rounded-lg text-xs text-start hover:bg-[var(--dl-surface-subtle)] transition-colors"
+                  >
                     <span className="font-medium text-[var(--dl-ink)] truncate" dir="auto">{d.title}</span>
                     <span
                       className={`shrink-0 tabular-nums ${
@@ -479,7 +516,7 @@ export const TodayView: React.FC = () => {
                     >
                       {formatDateLabel(d.deadline, preferences.primaryCalendar, digits, false, lang)}
                     </span>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
@@ -506,13 +543,25 @@ export const TodayView: React.FC = () => {
               </button>
             </div>
             {hourlyPreviewItems.length === 0 ? (
-              <p className="text-xs text-[var(--dl-ink-muted)] py-2">{t.noTimedTasks}</p>
+              <div className="py-2 space-y-2">
+                <p className="text-xs text-[var(--dl-ink-muted)]">{t.noTimedTasks}</p>
+                <button
+                  type="button"
+                  onClick={() => openQuickAddWithDefaults({ scheduledDate: today, startTime: '09:00', endTime: '10:00' })}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--dl-primary-soft-ink)]"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>{lang === 'fa' ? 'زمان‌بندی کار جدید' : 'Schedule Time Block'}</span>
+                </button>
+              </div>
             ) : (
               <div className="space-y-2">
                 {hourlyPreviewItems.map((item) => (
-                  <div
+                  <button
                     key={item.id}
-                    className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                    type="button"
+                    onClick={() => openDetail({ kind: item.entityKind, id: item.entityId })}
+                    className={`w-full text-start flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs hover:border-[var(--dl-primary)] transition-colors ${
                       item.done
                         ? 'border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-subtle)]'
                         : 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)]'
@@ -530,7 +579,7 @@ export const TodayView: React.FC = () => {
                       {formatDigits(item.startTime, digits)}
                       {item.endTime ? `–${formatDigits(item.endTime, digits)}` : ''}
                     </span>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
@@ -547,26 +596,40 @@ export const TodayView: React.FC = () => {
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold text-[var(--dl-ink)]">{t.otherTasksTitle}</h2>
                 <span className="text-xs text-[var(--dl-ink-muted)] tabular-nums">
-                  {formatDigits(otherTodayTasks.length, digits)} {t.itemsUnit}
+                  {formatDigits(visibleOtherTodayTasks.length, digits)} {t.itemsUnit}
                 </span>
               </div>
-              {otherTodayTasks.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectionMode((v) => !v);
-                    setSelectedIds([]);
-                  }}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                    selectionMode
-                      ? 'border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
-                      : 'border-[var(--dl-border)] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
-                  }`}
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label={lang === 'fa' ? 'نمایش کارهای تکمیل‌شده' : 'Completed tasks visibility'}
+                  data-testid="today-completed-visibility"
+                  value={completedVisibility}
+                  onChange={(e) => updateViewPreferences({ completedVisibility: e.target.value as CompletedVisibility })}
+                  className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2 py-1 text-xs min-h-[34px]"
                 >
-                  <CheckSquare className="w-3.5 h-3.5" />
-                  <span>{t.bulkModeBtn}</span>
-                </button>
-              )}
+                  <option value="show_all">{lang === 'fa' ? 'نمایش همه' : 'Show all'}</option>
+                  <option value="hide_completed">{lang === 'fa' ? 'مخفی‌سازی تکمیل‌شده‌ها' : 'Hide completed'}</option>
+                  <option value="collapse_completed">{lang === 'fa' ? 'بستن تکمیل‌شده‌ها' : 'Collapse completed'}</option>
+                  <option value="completed_only">{lang === 'fa' ? 'فقط تکمیل‌شده‌ها' : 'Completed only'}</option>
+                </select>
+                {visibleOtherTodayTasks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectionMode((v) => !v);
+                      setSelectedIds([]);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      selectionMode
+                        ? 'border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
+                        : 'border-[var(--dl-border)] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
+                    }`}
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    <span>{t.bulkModeBtn}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {selectionMode && selectedIds.length > 0 && (
@@ -613,11 +676,21 @@ export const TodayView: React.FC = () => {
               </div>
             )}
 
-            {otherTodayTasks.length === 0 ? (
-              <p className="py-4 text-center text-xs text-[var(--dl-ink-muted)]">{t.otherTasksEmpty}</p>
+            {visibleOtherTodayTasks.length === 0 ? (
+              <div className="py-5 text-center space-y-2">
+                <p className="text-xs text-[var(--dl-ink-muted)]">{t.otherTasksEmpty}</p>
+                <button
+                  type="button"
+                  onClick={() => openQuickAddWithDefaults({ scheduledDate: today })}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'fa' ? 'افزودن کار جدید' : 'Quick Add Task'}</span>
+                </button>
+              </div>
             ) : (
               <div className="space-y-2">
-                {otherTodayTasks.map((task) => (
+                {visibleOtherTodayTasks.map((task) => (
                   <TaskRow
                     key={task.id}
                     task={task}
@@ -627,6 +700,33 @@ export const TodayView: React.FC = () => {
                     onToggleSelect={toggleSelectId}
                   />
                 ))}
+              </div>
+            )}
+
+            {collapsedDoneTodayTasks.length > 0 && (
+              <div className="pt-2 border-t border-[var(--dl-border-soft)]">
+                <button
+                  type="button"
+                  onClick={() => setShowCollapsedDone((v) => !v)}
+                  className="text-xs font-semibold text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)] flex items-center gap-1.5"
+                >
+                  <span>
+                    {showCollapsedDone
+                      ? lang === 'fa'
+                        ? 'مخفی کردن تکمیل‌شده‌ها'
+                        : 'Hide completed'
+                      : lang === 'fa'
+                        ? `نمایش ${formatDigits(collapsedDoneTodayTasks.length, digits)} مورد تکمیل‌شده`
+                        : `Show ${formatDigits(collapsedDoneTodayTasks.length, digits)} completed`}
+                  </span>
+                </button>
+                {showCollapsedDone && (
+                  <div className="mt-2 space-y-2">
+                    {collapsedDoneTodayTasks.map((task) => (
+                      <TaskRow key={task.id} task={task} compact />
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -664,17 +764,21 @@ export const TodayView: React.FC = () => {
                       key={habit.id}
                       className="flex items-center justify-between gap-2 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs min-h-[44px]"
                     >
-                      <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => openDetail({ kind: 'habit', id: habit.id })}
+                        className="min-w-0 flex-1 text-start hover:text-[var(--dl-primary-text)]"
+                      >
                         <div className="font-medium text-[var(--dl-ink)] truncate">{habit.title}</div>
                         <div className="text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
                           {formatDigits(stats.todayValue, digits)} / {formatDigits(habit.targetValue ?? 1, digits)} {habit.unit}
                           {stats.currentStreak > 0 && ` · ${formatDigits(stats.currentStreak, digits)}d`}
                         </div>
-                      </div>
+                      </button>
                       <button
                         type="button"
                         onClick={() => logHabitNumericValue(habit.id, today, stats.todayValue + 1)}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold transition-colors ${
+                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold transition-colors shrink-0 ${
                           stats.todayCompleted
                             ? 'bg-[var(--dl-success)] text-white'
                             : 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
@@ -688,35 +792,40 @@ export const TodayView: React.FC = () => {
                 }
 
                 return (
-                  <button
+                  <div
                     key={habit.id}
-                    type="button"
-                    onClick={() => toggleHabitForDate(habit.id, today)}
-                    aria-pressed={stats.todayCompleted}
-                    className={`w-full flex items-center justify-between rounded-xl border px-3 py-2.5 text-start text-xs transition-colors min-h-[44px] ${
+                    className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition-colors min-h-[44px] ${
                       stats.todayCompleted
                         ? 'border-[#B9D1B3] dark:border-[#2E4D3E] bg-[#E8F3EC] dark:bg-[#16271F] text-[#224A34] dark:text-[#8CD1AC] font-medium'
                         : 'border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)] hover:bg-[var(--dl-surface-subtle)]'
                     }`}
                   >
-                    <span className="truncate">
+                    <button
+                      type="button"
+                      onClick={() => openDetail({ kind: 'habit', id: habit.id })}
+                      className="min-w-0 flex-1 text-start truncate hover:underline"
+                    >
                       {habit.title}
                       {stats.currentStreak > 0 && (
                         <span className="ms-2 text-[11px] opacity-75 tabular-nums">
                           · {formatDigits(stats.currentStreak, digits)}d
                         </span>
                       )}
-                    </span>
-                    <span
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleHabitForDate(habit.id, today)}
+                      aria-pressed={stats.todayCompleted}
+                      aria-label={habit.title}
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${
                         stats.todayCompleted
                           ? 'border-[var(--dl-success)] bg-[var(--dl-success)] text-white'
-                          : 'border-[var(--dl-ink-subtle)]'
+                          : 'border-[var(--dl-ink-subtle)] bg-[var(--dl-surface)]'
                       }`}
                     >
-                      {stats.todayCompleted && <Check className="w-3 h-3" />}
-                    </span>
-                  </button>
+                      {stats.todayCompleted && <Check className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
                 );
               })}
             </div>
@@ -745,10 +854,10 @@ export const TodayView: React.FC = () => {
                 <span aria-hidden="true" className="text-[var(--dl-border)]">·</span>
                 <button
                   type="button"
-                  onClick={() => openSettingsSection('medicine')}
+                  onClick={() => openSettingsSection('health')}
                   className="text-[var(--dl-primary-text)] hover:underline"
                 >
-                  {lang === 'fa' ? 'داروها' : 'Medicine'}
+                  {lang === 'fa' ? 'سلامت و دارو' : 'Health & Meds'}
                 </button>
               </div>
             </div>
@@ -758,9 +867,11 @@ export const TodayView: React.FC = () => {
             ) : (
               <div className="space-y-2">
                 {todayClasses.map((cls) => (
-                  <div
+                  <button
                     key={cls.occurrenceId}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs"
+                    type="button"
+                    onClick={() => openDetail({ kind: 'class', id: cls.classId })}
+                    className="w-full text-start flex items-center justify-between gap-2 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs hover:border-[var(--dl-primary)] transition-colors"
                   >
                     <div className="min-w-0">
                       <div className="font-semibold text-[var(--dl-ink)] truncate">{cls.title}</div>
@@ -772,7 +883,7 @@ export const TodayView: React.FC = () => {
                     <span className="font-mono-num shrink-0 text-[var(--dl-primary-text)] font-medium">
                       {formatDigits(`${cls.startTime}–${cls.endTime}`, digits)}
                     </span>
-                  </div>
+                  </button>
                 ))}
 
                 {todayMedDoses.map((dose) => (
@@ -780,7 +891,11 @@ export const TodayView: React.FC = () => {
                     key={dose.doseKey}
                     className="flex items-center justify-between gap-2 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => openDetail({ kind: 'medication', id: dose.medication.id })}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-start hover:text-[var(--dl-primary-text)]"
+                    >
                       <Pill className="w-3.5 h-3.5 text-[var(--dl-success)] shrink-0" />
                       <div className="min-w-0">
                         <div className="font-semibold text-[var(--dl-ink)] truncate" dir="auto">
@@ -802,7 +917,7 @@ export const TodayView: React.FC = () => {
                               : dose.state}
                         </div>
                       </div>
-                    </div>
+                    </button>
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"

@@ -495,17 +495,52 @@ test('Email OTP flow, Google OAuth explicit create/link flow, and v2.0 synced en
             status: 'local',
             createdAt: seed.financialAccounts[0].updatedAt,
           },
+          {
+            clientMutationId: 'mut-ex-1',
+            entity: 'exerciseLogs',
+            entityId: seed.exerciseLogs[0].id,
+            op: 'upsert',
+            payload: seed.exerciseLogs[0],
+            baseVersion: 0,
+            hlc: '001700000000004:0000-dev-otp-1',
+            status: 'local',
+            createdAt: seed.exerciseLogs[0].updatedAt,
+          },
+          {
+            clientMutationId: 'mut-cyc-1',
+            entity: 'menstrualCycles',
+            entityId: 'cyc-test-1',
+            op: 'upsert',
+            payload: {
+              id: 'cyc-test-1',
+              startDate: '2026-11-01',
+              endDate: '2026-11-05',
+              flowLevel: 'medium',
+              symptoms: ['fatigue'],
+              notes: 'Cycle test',
+              source: 'manual',
+              version: 1,
+              updatedAt: '2026-11-01T10:00:00Z',
+              deletedAt: null,
+            },
+            baseVersion: 0,
+            hlc: '001700000000005:0000-dev-otp-1',
+            status: 'local',
+            createdAt: '2026-11-01T10:00:00Z',
+          },
         ],
       },
     });
     assert.equal(pushV2.status, 200);
-    assert.equal(pushV2.data.ackedIds.length, 3);
+    assert.equal(pushV2.data.ackedIds.length, 5);
 
     const snap = await reqJson(app, env, '/api/sync/snapshot', { token: verifyRes.data.token });
     assert.equal(snap.status, 200);
     assert.equal(snap.data.collections.classes.length, 1);
     assert.equal(snap.data.collections.medications.length, 1);
     assert.equal(snap.data.collections.financialAccounts.length, 1);
+    assert.equal(snap.data.collections.exerciseLogs.length, 1);
+    assert.equal(snap.data.collections.menstrualCycles.length, 1);
   } finally {
     close();
   }

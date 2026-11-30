@@ -34,8 +34,9 @@ const SECTION_OPTIONS: Array<{ id: TagSection; en: string; fa: string }> = [
   { id: 'projects', en: 'Projects', fa: 'پروژه‌ها' },
   { id: 'deadlines', en: 'Deadlines', fa: 'ددلاین‌ها' },
   { id: 'habits', en: 'Habits', fa: 'عادت‌ها' },
-  { id: 'budget', en: 'Budget', fa: 'بودجه' },
+  { id: 'budget', en: 'Finance', fa: 'امور مالی' },
   { id: 'classes', en: 'Classes', fa: 'کلاس‌ها' },
+  { id: 'health', en: 'Health', fa: 'سلامت' },
   { id: 'medicine', en: 'Medicine', fa: 'داروها' },
   { id: 'lists', en: 'Lists', fa: 'لیست‌ها' },
 ];
@@ -305,7 +306,7 @@ export const TagsManagerView: React.FC = () => {
 };
 
 export const ClassesModuleView: React.FC = () => {
-  const { store, createClass, deleteClass, upsertClassException } = useDayline();
+  const { store, openDetail, createClass, deleteClass, upsertClassException } = useDayline();
   const today = todayIso();
 
   const [title, setTitle] = useState('');
@@ -529,7 +530,11 @@ export const ClassesModuleView: React.FC = () => {
               {activeClasses.map((cls) => (
                 <div key={cls.id} className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 space-y-2">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => openDetail({ kind: 'class', id: cls.id })}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-start hover:text-[var(--dl-primary-text)]"
+                    >
                       <span className="h-3 w-3 rounded-full shrink-0" style={{ backgroundColor: cls.color }} />
                       <div className="min-w-0">
                         <h4 className="text-sm font-bold text-[var(--dl-ink)] truncate">{cls.title}</h4>
@@ -539,7 +544,7 @@ export const ClassesModuleView: React.FC = () => {
                           {formatDateLabel(cls.endDate, calSys, digits, false, lang)}
                         </p>
                       </div>
-                    </div>
+                    </button>
                     <button
                       type="button"
                       onClick={() => deleteClass(cls.id)}
@@ -684,7 +689,7 @@ export const ClassesModuleView: React.FC = () => {
 };
 
 export const MedicineModuleView: React.FC = () => {
-  const { store, createMedication, deleteMedication, logMedicationDose } = useDayline();
+  const { store, openDetail, createMedication, deleteMedication, logMedicationDose } = useDayline();
   const today = todayIso();
 
   const [name, setName] = useState('');
@@ -762,7 +767,11 @@ export const MedicineModuleView: React.FC = () => {
                   key={dose.doseKey}
                   className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 flex flex-wrap items-center justify-between gap-3"
                 >
-                  <div className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => openDetail({ kind: 'medication', id: dose.medication.id })}
+                    className="min-w-0 flex-1 text-start hover:text-[var(--dl-primary-text)]"
+                  >
                     <div className="text-sm font-bold text-[var(--dl-ink)]">{dose.medication.name}</div>
                     <div className="text-xs text-[var(--dl-ink-muted)] tabular-nums">
                       {formatDigits(dose.scheduledTime, digits)}
@@ -790,7 +799,7 @@ export const MedicineModuleView: React.FC = () => {
                                   : 'Upcoming'}
                       </span>
                     </div>
-                  </div>
+                  </button>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
@@ -943,18 +952,22 @@ export const MedicineModuleView: React.FC = () => {
               </div>
               {activeMeds.map((m) => (
                 <div key={m.id} className="flex items-center justify-between rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs">
-                  <div className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => openDetail({ kind: 'medication', id: m.id })}
+                    className="min-w-0 flex-1 text-start hover:text-[var(--dl-primary-text)]"
+                  >
                     <span className="font-semibold text-[var(--dl-ink)]">{m.name}</span>
                     {m.dosage && <span className="text-[var(--dl-ink-muted)] ms-2">{m.dosage}</span>}
                     <div className="text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
                       {m.scheduleTimes.map((tm) => formatDigits(tm, digits)).join(' · ')}
                     </div>
-                  </div>
+                  </button>
                   <button
                     type="button"
                     onClick={() => deleteMedication(m.id)}
                     aria-label={isFa ? `حذف ${m.name}` : `Delete ${m.name}`}
-                    className="p-1.5 text-[var(--dl-ink-subtle)] hover:text-[var(--dl-danger)]"
+                    className="p-1.5 text-[var(--dl-ink-subtle)] hover:text-[var(--dl-danger)] shrink-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -971,6 +984,7 @@ export const MedicineModuleView: React.FC = () => {
 export const ListsModuleView: React.FC = () => {
   const {
     store,
+    openDetail,
     createReusableList,
     updateReusableList,
     deleteReusableList,
@@ -982,6 +996,7 @@ export const ListsModuleView: React.FC = () => {
 
   const [newListTitle, setNewListTitle] = useState('');
   const [newListKind, setNewListKind] = useState<ReusableList['kind']>('packing');
+  const [kindFilter, setKindFilter] = useState<'all' | ReusableList['kind']>('all');
   const [itemTitleByList, setItemTitleByList] = useState<Record<string, string>>({});
   const [itemSectionByList, setItemSectionByList] = useState<Record<string, string>>({});
 
@@ -989,7 +1004,9 @@ export const ListsModuleView: React.FC = () => {
   const lang = store.preferences.language;
   const isFa = lang === 'fa';
   const digits = store.preferences.digitStyle;
-  const activeLists = store.reusableLists.filter((l) => !l.deletedAt);
+  const activeLists = store.reusableLists.filter(
+    (l) => !l.deletedAt && (kindFilter === 'all' || l.kind === kindFilter)
+  );
 
   const handleQuickPreset = (preset: 'travel' | 'grocery' | 'clean') => {
     if (preset === 'travel') {
@@ -1073,6 +1090,32 @@ export const ListsModuleView: React.FC = () => {
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', en: 'All', fa: 'همه' },
+              { id: 'packing', en: 'Packing', fa: 'سفر' },
+              { id: 'shopping', en: 'Shopping', fa: 'خرید' },
+              { id: 'checklist', en: 'Checklists', fa: 'چک‌لیست' },
+              { id: 'templates', en: 'Templates', fa: 'قالب‌ها' },
+              { id: 'custom', en: 'Custom', fa: 'سفارشی' },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setKindFilter(f.id)}
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
+                kindFilter === f.id
+                  ? 'bg-[var(--dl-primary)] text-white'
+                  : 'border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
+              }`}
+            >
+              {isFa ? f.fa : f.en}
+            </button>
+          ))}
+        </div>
+
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -1097,6 +1140,7 @@ export const ListsModuleView: React.FC = () => {
             <option value="packing">{isFa ? 'سفر و بسته‌بندی' : 'Packing'}</option>
             <option value="shopping">{isFa ? 'خرید' : 'Shopping'}</option>
             <option value="checklist">{isFa ? 'چک‌لیست' : 'Checklist'}</option>
+            <option value="templates">{isFa ? 'قالب‌های آماده' : 'Templates'}</option>
             <option value="custom">{isFa ? 'سفارشی' : 'Custom'}</option>
           </select>
           <input
@@ -1132,12 +1176,16 @@ export const ListsModuleView: React.FC = () => {
               <div key={list.id} className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3 flex flex-col justify-between">
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2 border-b border-[var(--dl-border-soft)] pb-2.5">
-                    <div>
-                      <h3 className="text-sm font-bold text-[var(--dl-ink)]">{list.title}</h3>
+                    <button
+                      type="button"
+                      onClick={() => openDetail({ kind: 'list', id: list.id })}
+                      className="text-start min-w-0 flex-1 hover:text-[var(--dl-primary-text)]"
+                    >
+                      <h3 className="text-sm font-bold text-[var(--dl-ink)] truncate">{list.title}</h3>
                       <p className="text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
                         {formatDigits(doneCount, digits)} / {formatDigits(list.items.length, digits)} {isFa ? 'تیک‌خورده' : 'checked'}
                       </p>
-                    </div>
+                    </button>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"

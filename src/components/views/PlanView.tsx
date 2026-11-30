@@ -1,21 +1,35 @@
 import React, { useMemo, useState } from 'react';
 import {
   Archive,
+  ArrowDown,
+  ArrowUp,
   Ban,
+  BarChart3,
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  EyeOff,
   Flame,
   FolderKanban,
+  FolderTree,
   GitBranch,
   Grid2x2,
+  GripVertical,
+  HeartPulse,
   Inbox,
   Layers,
   LayoutGrid,
   Lightbulb,
+  ListChecks,
   MoreHorizontal,
+  PencilLine,
   Plus,
+  Printer,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Tag as TagIcon,
   Target,
@@ -38,18 +52,34 @@ import {
   type PlanTreeNode,
 } from '../../core/planner';
 import { getTranslations } from '../../i18n/translations';
-import type { Plan, PlanLevel, Project, TagSection, TaskBucket } from '../../schema/dayline';
+import {
+  DEFAULT_PLANNER_MODULES,
+  type CompletedVisibility,
+  type Plan,
+  type PlanLevel,
+  type PlannerModuleConfig,
+  type Project,
+  type Reflection,
+  type TagSection,
+  type TaskBucket,
+} from '../../schema/dayline';
 import { BudgetView } from './BudgetView';
 import { FocusView, HabitsView } from './FocusAndHabitsViews';
+import { MasterPlannerView } from './MasterPlannerView';
+import { HealthModuleView } from './HealthModuleView';
+import { ListsModuleView } from './PersonalModules';
 import { TaskRow } from '../shared/TaskRow';
 
 const SECTION_TO_TAG_FILTER: Partial<Record<PlannerSection, TagSection>> = {
   inbox: 'tasks',
   eisenhower: 'tasks',
+  finance: 'budget',
   budget: 'budget',
+  health: 'health',
   habits: 'habits',
   projects: 'projects',
   deadlines: 'deadlines',
+  lists: 'lists',
 };
 
 export const PlanView: React.FC = () => {
@@ -71,10 +101,19 @@ export const PlanView: React.FC = () => {
     restoreTask,
     setActiveTab,
     setTaskStatus,
-    setSelectedTaskId,
+    openDetail,
     openQuickAddWithDefaults,
     openInsights,
+    updateViewPreferences,
+    updatePlannerModules,
+    resetPlannerModulesDefault,
+    saveReflection,
+    deleteReflection,
   } = useDayline();
+
+  // Customize Planner layout states
+  const [customizeMode, setCustomizeMode] = useState(false);
+  const [dragModuleId, setDragModuleId] = useState<string | null>(null);
 
   // Goals Tree states
   const [newPlanTitle, setNewPlanTitle] = useState('');
@@ -92,6 +131,12 @@ export const PlanView: React.FC = () => {
   const [inboxInput, setInboxInput] = useState('');
   const [inboxBucket, setInboxBucket] = useState<Exclude<TaskBucket, 'active'>>('inbox');
   const [inboxFilter, setInboxFilter] = useState<'all' | Exclude<TaskBucket, 'active'>>('all');
+
+  // Reviews states
+  const [reviewPeriod, setReviewPeriod] = useState<Reflection['period']>('weekly');
+  const [reviewWins, setReviewWins] = useState('');
+  const [reviewBlockers, setReviewBlockers] = useState('');
+  const [reviewEnergy, setReviewEnergy] = useState(4);
 
   // Projects states
   const [projView, setProjView] = useState<'list' | 'kanban' | 'timeline'>('list');
@@ -131,14 +176,23 @@ export const PlanView: React.FC = () => {
   const budgetSummary = computeBudgetSummary(store.moneySettings, store.moneyEntries, today);
   const coachInsights = generateCoachInsights(store, today, lang);
 
+  const activeSection: PlannerSection = plannerSection === 'budget' ? 'finance' : plannerSection;
+  const completedVisibility: CompletedVisibility =
+    store.preferences.viewPreferences?.completedVisibility ?? 'show_all';
+
   const activeTasks = store.tasks.filter((tk) => !tk.deletedAt && !tk.archivedAt);
-  const inboxAllTasks = activeTasks.filter(
-    (tk) => tk.status === 'pending' && (!tk.scheduledDate || tk.bucket !== 'active')
-  );
+  const inboxBaseTasks = activeTasks.filter((tk) => !tk.scheduledDate || tk.bucket !== 'active');
+  const inboxByVisibility =
+    completedVisibility === 'hide_completed'
+      ? inboxBaseTasks.filter((tk) => tk.status === 'pending')
+      : completedVisibility === 'completed_only'
+        ? inboxBaseTasks.filter((tk) => tk.status !== 'pending')
+        : inboxBaseTasks;
+  const inboxAllTasks = inboxBaseTasks.filter((tk) => tk.status === 'pending');
   const inboxTasks =
     inboxFilter === 'all'
-      ? inboxAllTasks
-      : inboxAllTasks.filter((tk) => (tk.bucket === 'active' ? 'inbox' : tk.bucket) === inboxFilter);
+      ? inboxByVisibility
+      : inboxByVisibility.filter((tk) => (tk.bucket === 'active' ? 'inbox' : tk.bucket) === inboxFilter);
 
   const openTasks = activeTasks.filter((tk) => tk.status === 'pending');
   const q1 = openTasks.filter((tk) => getEisenhowerQuadrant(tk, today) === 'Q1');
@@ -148,21 +202,209 @@ export const PlanView: React.FC = () => {
 
   const wontDoTasks = store.tasks.filter((tk) => !tk.deletedAt && tk.status === 'wont_do');
   const archivedAndDeleted = store.tasks.filter((tk) => tk.archivedAt || tk.deletedAt);
+  const activeProjects = store.projects.filter((p) => !p.deletedAt);
+  const activeReviews = store.reflections.filter((r) => !r.deletedAt);
+  const activeLists = store.reusableLists.filter((l) => !l.deletedAt);
+  const activeExercises = (store.exerciseLogs ?? []).filter((e) => !e.deletedAt);
+  const activeMeds = store.medications.filter((m) => !m.deletedAt);
+
+  const orderedPlannerModules: PlannerModuleConfig[] = (() => {
+    const existing = store.preferences.plannerModules?.length
+      ? store.preferences.plannerModules
+      : DEFAULT_PLANNER_MODULES;
+    const map = new Map<string, PlannerModuleConfig>();
+    existing.forEach((m) => {
+      const normalizedId = m.id === 'budget' ? 'finance' : m.id;
+      if (!map.has(normalizedId)) map.set(normalizedId, { ...m, id: normalizedId });
+    });
+    DEFAULT_PLANNER_MODULES.forEach((def, idx) => {
+      if (!map.has(def.id)) {
+        map.set(def.id, { ...def, order: existing.length + idx });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => a.order - b.order);
+  })();
+
+  const movePlannerModule = (id: string, dir: -1 | 1) => {
+    const visibleList = orderedPlannerModules.filter((m) => m.visible);
+    const idx = visibleList.findIndex((m) => m.id === id);
+    const targetIdx = idx + dir;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= visibleList.length) return;
+    const swapped = [...visibleList];
+    const tmp = swapped[idx];
+    swapped[idx] = swapped[targetIdx];
+    swapped[targetIdx] = tmp;
+    const hiddenList = orderedPlannerModules.filter((m) => !m.visible);
+    updatePlannerModules([...swapped, ...hiddenList].map((m, i) => ({ ...m, order: i })));
+  };
+
+  const reorderPlannerModuleDrag = (sourceId: string, targetId: string) => {
+    if (!sourceId || sourceId === targetId) return;
+    const list = [...orderedPlannerModules];
+    const fromIdx = list.findIndex((m) => m.id === sourceId);
+    const toIdx = list.findIndex((m) => m.id === targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    updatePlannerModules(list.map((m, i) => ({ ...m, order: i })));
+  };
+
+  const togglePlannerModuleVisibility = (id: string) => {
+    updatePlannerModules(
+      orderedPlannerModules.map((m, i) => (m.id === id ? { ...m, visible: !m.visible, order: i } : { ...m, order: i }))
+    );
+  };
+
+  const moduleMetaMap: Record<
+    string,
+    { id: PlannerSection; title: string; desc: string; metric: string; icon: React.ReactNode }
+  > = {
+    master_planner: {
+      id: 'master_planner',
+      title: isFa ? 'برنامه‌ریز جامع' : 'Master Planner',
+      desc: isFa ? 'سلسله‌مراتب یکپارچه سالانه تا زیرتسک' : 'Unified Yearly → Monthly → Weekly → Task → Subtask hierarchy',
+      metric: `${formatDigits(activePlans.length, digits)} ${isFa ? 'برنامه' : 'plans'}`,
+      icon: <FolderTree className="w-5 h-5" />,
+    },
+    projects: {
+      id: 'projects',
+      title: t.sections.projects,
+      desc: t.sectionDescs.projects,
+      metric: `${formatDigits(activeProjects.filter((p) => p.status === 'active').length, digits)} ${isFa ? 'فعال' : 'active'}`,
+      icon: <FolderKanban className="w-5 h-5" />,
+    },
+    goals: {
+      id: 'goals',
+      title: t.sections.goals,
+      desc: t.sectionDescs.goals,
+      metric: `${formatDigits(activePlans.length, digits)} ${isFa ? 'هدف' : 'plans'}`,
+      icon: <Target className="w-5 h-5" />,
+    },
+    finance: {
+      id: 'finance',
+      title: t.sections.budget,
+      desc: t.sectionDescs.budget,
+      metric: formatCurrencyAmount(budgetSummary.remaining, budgetSummary.reportingCurrency, digits, lang),
+      icon: <Wallet className="w-5 h-5" />,
+    },
+    focus: {
+      id: 'focus',
+      title: t.sections.focus,
+      desc: t.sectionDescs.focus,
+      metric: `${formatDigits(store.focusSessions.filter((f) => !f.deletedAt).length, digits)} ${isFa ? 'جلسه' : 'sessions'}`,
+      icon: <Timer className="w-5 h-5" />,
+    },
+    health: {
+      id: 'health',
+      title: isFa ? 'سلامت و دارو' : 'Health & Medicine',
+      desc: isFa ? 'داروها، ورزش، چرخه قاعدگی و ورود داده سلامت' : 'Medicine, exercise, menstrual cycle & manual import',
+      metric: `${formatDigits(activeMeds.length + activeExercises.length, digits)} ${isFa ? 'مورد' : 'records'}`,
+      icon: <HeartPulse className="w-5 h-5" />,
+    },
+    habits: {
+      id: 'habits',
+      title: t.sections.habits,
+      desc: t.sectionDescs.habits,
+      metric: `${formatDigits(store.habits.filter((h) => !h.deletedAt).length, digits)} ${isFa ? 'عادت' : 'habits'}`,
+      icon: <Flame className="w-5 h-5" />,
+    },
+    reviews: {
+      id: 'reviews',
+      title: isFa ? 'مرورها و بازبینی' : 'Reviews',
+      desc: isFa ? 'مرور روزانه، هفتگی و ماهانه با خروجی گزارش' : 'Daily, weekly & monthly structured reflections & PDF report',
+      metric: `${formatDigits(activeReviews.length, digits)} ${isFa ? 'مرور' : 'saved'}`,
+      icon: <PencilLine className="w-5 h-5" />,
+    },
+    seasons: {
+      id: 'seasons',
+      title: t.sections.seasons,
+      desc: t.sectionDescs.seasons,
+      metric: `${formatDigits(store.seasons.filter((s) => !s.deletedAt).length, digits)} ${isFa ? 'فصل' : 'seasons'}`,
+      icon: <Sparkles className="w-5 h-5" />,
+    },
+    coach: {
+      id: 'coach',
+      title: t.sections.coach,
+      desc: t.sectionDescs.coach,
+      metric: `${formatDigits(coachInsights.length, digits)} ${isFa ? 'پیشنهاد' : 'tips'}`,
+      icon: <Lightbulb className="w-5 h-5" />,
+    },
+    wontdo: {
+      id: 'wontdo',
+      title: t.sections.wontdo,
+      desc: t.sectionDescs.wontdo,
+      metric: `${formatDigits(wontDoTasks.length + archivedAndDeleted.length, digits)} ${isFa ? 'مورد' : 'items'}`,
+      icon: <Ban className="w-5 h-5" />,
+    },
+    deadlines: {
+      id: 'deadlines',
+      title: t.sections.deadlines,
+      desc: t.sectionDescs.deadlines,
+      metric: `${formatDigits(deadlines.length, digits)} ${isFa ? 'مورد' : 'due'}`,
+      icon: <CalendarClock className="w-5 h-5" />,
+    },
+    inbox: {
+      id: 'inbox',
+      title: t.sections.inbox,
+      desc: t.sectionDescs.inbox,
+      metric: `${formatDigits(inboxAllTasks.length, digits)} ${isFa ? 'باز' : 'open'}`,
+      icon: <Inbox className="w-5 h-5" />,
+    },
+    lists: {
+      id: 'lists',
+      title: isFa ? 'لیست‌های تکرارپذیر' : 'Lists',
+      desc: isFa ? 'چک‌لیست خرید، سفر، قالب‌ها و روتین‌ها' : 'Shopping, packing, checklists, templates & custom lists',
+      metric: `${formatDigits(activeLists.length, digits)} ${isFa ? 'لیست' : 'lists'}`,
+      icon: <ListChecks className="w-5 h-5" />,
+    },
+    templates: {
+      id: 'templates',
+      title: t.sections.templates,
+      desc: t.sectionDescs.templates,
+      metric: `${formatDigits(store.templates.filter((tp) => !tp.deletedAt).length, digits)} ${isFa ? 'قالب' : 'routines'}`,
+      icon: <Layers className="w-5 h-5" />,
+    },
+    eisenhower: {
+      id: 'eisenhower',
+      title: t.sections.eisenhower,
+      desc: t.sectionDescs.eisenhower,
+      metric: `${formatDigits(q1.length, digits)} Q1 · ${formatDigits(q2.length, digits)} Q2`,
+      icon: <Grid2x2 className="w-5 h-5" />,
+    },
+  };
+
+  const tabIconSmall = (id: string): React.ReactNode => {
+    switch (id) {
+      case 'master_planner': return <FolderTree className="w-3.5 h-3.5" />;
+      case 'inbox': return <Inbox className="w-3.5 h-3.5" />;
+      case 'eisenhower': return <Grid2x2 className="w-3.5 h-3.5" />;
+      case 'finance': return <Wallet className="w-3.5 h-3.5" />;
+      case 'focus': return <Timer className="w-3.5 h-3.5" />;
+      case 'health': return <HeartPulse className="w-3.5 h-3.5" />;
+      case 'habits': return <Flame className="w-3.5 h-3.5" />;
+      case 'reviews': return <PencilLine className="w-3.5 h-3.5" />;
+      case 'projects': return <FolderKanban className="w-3.5 h-3.5" />;
+      case 'goals': return <Target className="w-3.5 h-3.5" />;
+      case 'deadlines': return <CalendarClock className="w-3.5 h-3.5" />;
+      case 'seasons': return <Sparkles className="w-3.5 h-3.5" />;
+      case 'coach': return <Lightbulb className="w-3.5 h-3.5" />;
+      case 'lists': return <ListChecks className="w-3.5 h-3.5" />;
+      case 'templates': return <Layers className="w-3.5 h-3.5" />;
+      case 'wontdo': return <Ban className="w-3.5 h-3.5" />;
+      default: return <LayoutGrid className="w-3.5 h-3.5" />;
+    }
+  };
 
   const sectionTabs: Array<{ id: PlannerSection; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: t.sections.overview, icon: <LayoutGrid className="w-3.5 h-3.5" /> },
-    { id: 'inbox', label: t.sections.inbox, icon: <Inbox className="w-3.5 h-3.5" /> },
+    ...orderedPlannerModules
+      .filter((m) => m.visible && moduleMetaMap[m.id])
+      .map((m) => ({
+        id: moduleMetaMap[m.id].id,
+        label: moduleMetaMap[m.id].title,
+        icon: tabIconSmall(m.id),
+      })),
     { id: 'eisenhower', label: t.sections.eisenhower, icon: <Grid2x2 className="w-3.5 h-3.5" /> },
-    { id: 'budget', label: t.sections.budget, icon: <Wallet className="w-3.5 h-3.5" /> },
-    { id: 'focus', label: t.sections.focus, icon: <Timer className="w-3.5 h-3.5" /> },
-    { id: 'habits', label: t.sections.habits, icon: <Flame className="w-3.5 h-3.5" /> },
-    { id: 'projects', label: t.sections.projects, icon: <FolderKanban className="w-3.5 h-3.5" /> },
-    { id: 'goals', label: t.sections.goals, icon: <Target className="w-3.5 h-3.5" /> },
-    { id: 'deadlines', label: t.sections.deadlines, icon: <CalendarClock className="w-3.5 h-3.5" /> },
-    { id: 'seasons', label: t.sections.seasons, icon: <Sparkles className="w-3.5 h-3.5" /> },
-    { id: 'coach', label: t.sections.coach, icon: <Lightbulb className="w-3.5 h-3.5" /> },
-    { id: 'templates', label: t.sections.templates, icon: <Layers className="w-3.5 h-3.5" /> },
-    { id: 'wontdo', label: t.sections.wontdo, icon: <Ban className="w-3.5 h-3.5" /> },
   ];
 
   // Goals hierarchy computations
@@ -282,6 +524,14 @@ export const PlanView: React.FC = () => {
             </span>
             <button
               type="button"
+              onClick={() => openDetail({ kind: 'plan', id: plan.id })}
+              aria-label={isFa ? `جزئیات ${plan.title}` : `Details for ${plan.title}`}
+              className="p-1 rounded-md text-[var(--dl-ink-subtle)] hover:text-[var(--dl-primary-text)]"
+            >
+              <PencilLine className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
               onClick={() => deletePlan(plan.id)}
               aria-label={t.deletePlanAria(plan.title)}
               className="p-1 rounded-md text-[var(--dl-ink-subtle)] hover:text-[var(--dl-danger)]"
@@ -361,7 +611,11 @@ export const PlanView: React.FC = () => {
         )}
         <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
+            <button
+              type="button"
+              onClick={() => openDetail({ kind: 'plan', id: node.plan.id })}
+              className="min-w-0 text-start hover:text-[var(--dl-primary-text)]"
+            >
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
                 <span className="rounded-md bg-[var(--dl-primary-soft)] px-2 py-0.5 font-semibold text-[var(--dl-primary-soft-ink)]">
                   {levelLabel}
@@ -373,7 +627,7 @@ export const PlanView: React.FC = () => {
                 )}
               </div>
               <h4 className="mt-1 text-sm font-bold text-[var(--dl-ink)]">{node.plan.title}</h4>
-            </div>
+            </button>
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold text-[var(--dl-primary-text)] tabular-nums">
                 {formatDigits(node.rollup.doneCount, digits)}/{formatDigits(node.rollup.totalActive, digits)} ({formatDigits(node.rollup.percent, digits)}{pctSign})
@@ -445,7 +699,7 @@ export const PlanView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedTaskId(tk.id)}
+                    onClick={() => openDetail({ kind: 'task', id: tk.id })}
                     className={`truncate text-start font-medium ${
                       tk.status === 'done' ? 'line-through text-[var(--dl-ink-subtle)]' : 'text-[var(--dl-ink)]'
                     }`}
@@ -466,30 +720,58 @@ export const PlanView: React.FC = () => {
     );
   };
 
-  const activeProjects = store.projects.filter((p) => !p.deletedAt);
-  const tagTargetSection: TagSection = SECTION_TO_TAG_FILTER[plannerSection] ?? 'all';
+  const tagTargetSection: TagSection = SECTION_TO_TAG_FILTER[activeSection] ?? 'all';
+  const hiddenPlannerModules = orderedPlannerModules.filter((m) => !m.visible && moduleMetaMap[m.id]);
 
   return (
     <div className="space-y-5">
       {/* Planner Hub Header & Section Navigation */}
       <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-lg font-bold text-[var(--dl-ink)]">{t.title}</h1>
-          <button
-            type="button"
-            onClick={() => openPlannerTagsManager(tagTargetSection)}
-            aria-label={t.manageTagsBtn}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)] hover:border-[var(--dl-primary)] min-h-[36px]"
-          >
-            <TagIcon className="w-3.5 h-3.5" />
-            <span>{t.manageTagsBtn}</span>
-            <MoreHorizontal className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {activeSection === 'overview' && (
+              <>
+                <button
+                  type="button"
+                  data-testid="planner-analytics-btn"
+                  onClick={() => openInsights()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)] hover:border-[var(--dl-primary)] min-h-[36px]"
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>{isFa ? 'تحلیل و آمار' : 'Analytics'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="customize-planner-btn"
+                  onClick={() => setCustomizeMode((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium min-h-[36px] ${
+                    customizeMode
+                      ? 'border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
+                      : 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{customizeMode ? (isFa ? 'پایان شخصی‌سازی' : 'Done Customizing') : (isFa ? 'شخصی‌سازی مرکز' : 'Customize Planner')}</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => openPlannerTagsManager(tagTargetSection)}
+              aria-label={t.manageTagsBtn}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)] hover:border-[var(--dl-primary)] min-h-[36px]"
+            >
+              <TagIcon className="w-3.5 h-3.5" />
+              <span>{t.manageTagsBtn}</span>
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto md:flex-wrap md:overflow-visible pb-1">
           {sectionTabs.map((tab) => {
-            const active = plannerSection === tab.id;
+            const active = activeSection === tab.id;
             return (
               <button
                 key={tab.id}
@@ -510,141 +792,179 @@ export const PlanView: React.FC = () => {
         </div>
       </div>
 
-      {/* SECTION 0: PLANNER OVERVIEW LAUNCHPAD */}
-      {plannerSection === 'overview' && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
-          {[
-            {
-              id: 'inbox' as PlannerSection,
-              title: t.sections.inbox,
-              metric: `${formatDigits(inboxAllTasks.length, digits)} ${isFa ? 'باز' : 'open'}`,
-              desc: t.sectionDescs.inbox,
-              icon: <Inbox className="w-5 h-5" />,
-            },
-            {
-              id: 'eisenhower' as PlannerSection,
-              title: t.sections.eisenhower,
-              metric: `${formatDigits(q1.length, digits)} Q1 · ${formatDigits(q2.length, digits)} Q2`,
-              desc: t.sectionDescs.eisenhower,
-              icon: <Grid2x2 className="w-5 h-5" />,
-            },
-            {
-              id: 'budget' as PlannerSection,
-              title: t.sections.budget,
-              metric: formatCurrencyAmount(budgetSummary.remaining, budgetSummary.reportingCurrency, digits, lang),
-              desc: t.sectionDescs.budget,
-              icon: <Wallet className="w-5 h-5" />,
-            },
-            {
-              id: 'focus' as PlannerSection,
-              title: t.sections.focus,
-              metric: `${formatDigits(store.focusSessions.filter((f) => !f.deletedAt).length, digits)} ${isFa ? 'جلسه' : 'sessions'}`,
-              desc: t.sectionDescs.focus,
-              icon: <Timer className="w-5 h-5" />,
-            },
-            {
-              id: 'habits' as PlannerSection,
-              title: t.sections.habits,
-              metric: `${formatDigits(store.habits.filter((h) => !h.deletedAt).length, digits)} ${isFa ? 'عادت' : 'habits'}`,
-              desc: t.sectionDescs.habits,
-              icon: <Flame className="w-5 h-5" />,
-            },
-            {
-              id: 'projects' as PlannerSection,
-              title: t.sections.projects,
-              metric: `${formatDigits(activeProjects.filter((p) => p.status === 'active').length, digits)} ${isFa ? 'فعال' : 'active'}`,
-              desc: t.sectionDescs.projects,
-              icon: <FolderKanban className="w-5 h-5" />,
-            },
-            {
-              id: 'goals' as PlannerSection,
-              title: t.sections.goals,
-              metric: `${formatDigits(activePlans.length, digits)} ${isFa ? 'هدف' : 'plans'}`,
-              desc: t.sectionDescs.goals,
-              icon: <Target className="w-5 h-5" />,
-            },
-            {
-              id: 'deadlines' as PlannerSection,
-              title: t.sections.deadlines,
-              metric: `${formatDigits(deadlines.length, digits)} ${isFa ? 'مورد' : 'due'}`,
-              desc: t.sectionDescs.deadlines,
-              icon: <CalendarClock className="w-5 h-5" />,
-            },
-            {
-              id: 'seasons' as PlannerSection,
-              title: t.sections.seasons,
-              metric: `${formatDigits(store.seasons.filter((s) => !s.deletedAt).length, digits)} ${isFa ? 'فصل' : 'seasons'}`,
-              desc: t.sectionDescs.seasons,
-              icon: <Sparkles className="w-5 h-5" />,
-            },
-            {
-              id: 'coach' as PlannerSection,
-              title: t.sections.coach,
-              metric: `${formatDigits(coachInsights.length, digits)} ${isFa ? 'پیشنهاد' : 'tips'}`,
-              desc: t.sectionDescs.coach,
-              icon: <Lightbulb className="w-5 h-5" />,
-            },
-            {
-              id: 'templates' as PlannerSection,
-              title: t.sections.templates,
-              metric: `${formatDigits(store.templates.filter((tp) => !tp.deletedAt).length, digits)} ${isFa ? 'قالب' : 'routines'}`,
-              desc: t.sectionDescs.templates,
-              icon: <Layers className="w-5 h-5" />,
-            },
-            {
-              id: 'wontdo' as PlannerSection,
-              title: t.sections.wontdo,
-              metric: `${formatDigits(wontDoTasks.length + archivedAndDeleted.length, digits)} ${isFa ? 'مورد' : 'items'}`,
-              desc: t.sectionDescs.wontdo,
-              icon: <Ban className="w-5 h-5" />,
-            },
-          ].map((card) => (
-            <button
-              key={card.id}
-              type="button"
-              onClick={() => setPlannerSection(card.id)}
-              className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 text-start flex flex-col justify-between gap-3 hover:border-[var(--dl-primary)] transition-colors min-h-[116px]"
-            >
-              <div className="flex items-start justify-between gap-2 w-full">
-                <div className="rounded-xl bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)] p-2">
-                  {card.icon}
-                </div>
-                <span className="text-xs font-bold text-[var(--dl-primary-text)] tabular-nums">{card.metric}</span>
+      {/* SECTION 0: PLANNER OVERVIEW LAUNCHPAD (REORDERABLE + HIDE/RESTORE) */}
+      {activeSection === 'overview' && (
+        <div className="space-y-4">
+          {customizeMode && (
+            <div className="rounded-xl border border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--dl-primary-soft-ink)] font-medium">
+                {isFa
+                  ? 'ترتیب بخش‌ها را با کشیدن یا دکمه‌های بالا/پایین تغییر دهید یا موقتاً مخفی کنید (هیچ داده‌ای حذف نمی‌شود).'
+                  : 'Drag or move modules to reorder, or hide modules you rarely use. Hiding never deletes your data.'}
+              </span>
+              <button
+                type="button"
+                data-testid="restore-planner-default-btn"
+                onClick={resetPlannerModulesDefault}
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-surface)] border border-[var(--dl-border)] px-3 py-1.5 font-semibold text-[var(--dl-ink)] hover:border-[var(--dl-primary)]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{isFa ? 'بازنشانی پیش‌فرض' : 'Restore Default'}</span>
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+            {orderedPlannerModules
+              .filter((m) => m.visible && moduleMetaMap[m.id])
+              .map((mod, idx, visibleArr) => {
+                const card = moduleMetaMap[mod.id];
+                return (
+                  <div
+                    key={mod.id}
+                    draggable={customizeMode}
+                    onDragStart={() => setDragModuleId(mod.id)}
+                    onDragOver={(e) => {
+                      if (customizeMode) e.preventDefault();
+                    }}
+                    onDrop={() => {
+                      if (customizeMode && dragModuleId) {
+                        reorderPlannerModuleDrag(dragModuleId, mod.id);
+                        setDragModuleId(null);
+                      }
+                    }}
+                    className={`rounded-2xl border bg-[var(--dl-surface)] p-4 flex flex-col justify-between gap-3 transition-colors min-h-[116px] ${
+                      customizeMode
+                        ? 'border-dashed border-[var(--dl-primary)]'
+                        : 'border-[var(--dl-border)] hover:border-[var(--dl-primary)]'
+                    }`}
+                  >
+                    {customizeMode && (
+                      <div className="flex items-center justify-between gap-2 border-b border-[var(--dl-border-soft)] pb-2">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--dl-ink-muted)] cursor-grab">
+                          <GripVertical className="w-3.5 h-3.5" />
+                          <span>{isFa ? 'جابجایی' : 'Drag'}</span>
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => movePlannerModule(mod.id, -1)}
+                            aria-label={`Move ${card.title} up`}
+                            className="p-1 rounded-md border border-[var(--dl-border)] text-[var(--dl-ink-muted)] disabled:opacity-30"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === visibleArr.length - 1}
+                            onClick={() => movePlannerModule(mod.id, 1)}
+                            aria-label={`Move ${card.title} down`}
+                            className="p-1 rounded-md border border-[var(--dl-border)] text-[var(--dl-ink-muted)] disabled:opacity-30"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => togglePlannerModuleVisibility(mod.id)}
+                            aria-label={`Hide ${card.title}`}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--dl-border)] px-2 py-0.5 text-[10px] font-medium text-[var(--dl-ink-muted)] hover:text-[var(--dl-danger)]"
+                          >
+                            <EyeOff className="w-3 h-3" />
+                            <span>{isFa ? 'مخفی' : 'Hide'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setPlannerSection(card.id)}
+                      className="text-start flex flex-col justify-between gap-3 flex-1 w-full"
+                    >
+                      <div className="flex items-start justify-between gap-2 w-full">
+                        <div className="rounded-xl bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)] p-2">
+                          {card.icon}
+                        </div>
+                        <span className="text-xs font-bold text-[var(--dl-primary-text)] tabular-nums">{card.metric}</span>
+                      </div>
+                      <div>
+                        <div className="text-sm font-bold text-[var(--dl-ink)]">{card.title}</div>
+                        <div className="text-xs text-[var(--dl-ink-muted)] mt-0.5 line-clamp-2">{card.desc}</div>
+                      </div>
+                    </button>
+                  </div>
+                );
+              })}
+          </div>
+
+          {customizeMode && hiddenPlannerModules.length > 0 && (
+            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-4 space-y-2.5">
+              <div className="text-xs font-bold text-[var(--dl-ink-muted)]">
+                {isFa ? 'بخش‌های مخفی‌شده (بازگردانی در هر زمان):' : 'Hidden Modules (restore anytime without data loss):'}
               </div>
-              <div>
-                <div className="text-sm font-bold text-[var(--dl-ink)]">{card.title}</div>
-                <div className="text-xs text-[var(--dl-ink-muted)] mt-0.5 line-clamp-2">{card.desc}</div>
+              <div className="flex flex-wrap gap-2">
+                {hiddenPlannerModules.map((hm) => {
+                  const meta = moduleMetaMap[hm.id];
+                  return (
+                    <button
+                      key={hm.id}
+                      type="button"
+                      onClick={() => togglePlannerModuleVisibility(hm.id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] px-3 py-1.5 text-xs font-medium text-[var(--dl-ink)] hover:border-[var(--dl-primary)]"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-[var(--dl-primary-text)]" />
+                      <span>{meta.title}</span>
+                    </button>
+                  );
+                })}
               </div>
-            </button>
-          ))}
+            </div>
+          )}
         </div>
       )}
 
+      {/* MASTER PLANNER */}
+      {activeSection === 'master_planner' && <MasterPlannerView />}
+
       {/* SECTION 1: INBOX / SOMEDAY / WAITING */}
-      {plannerSection === 'inbox' && (
+      {activeSection === 'inbox' && (
         <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-bold text-[var(--dl-ink)]">{wT.inboxTitle}</h2>
-            <div className="flex items-center gap-1 rounded-xl bg-[var(--dl-surface-muted)] p-1">
-              {(
-                [
-                  { id: 'all', label: isFa ? 'همه' : 'All' },
-                  { id: 'inbox', label: isFa ? 'صندوق ورودی' : 'Inbox' },
-                  { id: 'someday', label: isFa ? 'در آینده' : 'Someday' },
-                  { id: 'waiting', label: isFa ? 'در انتظار' : 'Waiting' },
-                ] as const
-              ).map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => setInboxFilter(b.id)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
-                    inboxFilter === b.id ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs' : 'text-[var(--dl-ink-muted)]'
-                  }`}
-                >
-                  {b.label}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label={isFa ? 'نمایش تکمیل‌شده‌ها' : 'Completed visibility'}
+                value={completedVisibility}
+                onChange={(e) => updateViewPreferences({ completedVisibility: e.target.value as CompletedVisibility })}
+                className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2 py-1 text-xs min-h-[34px]"
+              >
+                <option value="show_all">{isFa ? 'نمایش همه' : 'Show all'}</option>
+                <option value="hide_completed">{isFa ? 'مخفی‌سازی تکمیل‌شده‌ها' : 'Hide completed'}</option>
+                <option value="collapse_completed">{isFa ? 'بستن تکمیل‌شده‌ها' : 'Collapse completed'}</option>
+                <option value="completed_only">{isFa ? 'فقط تکمیل‌شده‌ها' : 'Completed only'}</option>
+              </select>
+              <div className="flex items-center gap-1 rounded-xl bg-[var(--dl-surface-muted)] p-1">
+                {(
+                  [
+                    { id: 'all', label: isFa ? 'همه' : 'All' },
+                    { id: 'inbox', label: isFa ? 'صندوق ورودی' : 'Inbox' },
+                    { id: 'someday', label: isFa ? 'در آینده' : 'Someday' },
+                    { id: 'waiting', label: isFa ? 'در انتظار' : 'Waiting' },
+                  ] as const
+                ).map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => setInboxFilter(b.id)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
+                      inboxFilter === b.id ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs' : 'text-[var(--dl-ink-muted)]'
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -683,7 +1003,17 @@ export const PlanView: React.FC = () => {
           </form>
 
           {inboxTasks.length === 0 ? (
-            <p className="py-8 text-center text-xs text-[var(--dl-ink-muted)]">{wT.inboxEmpty}</p>
+            <div className="py-8 text-center space-y-2">
+              <p className="text-xs text-[var(--dl-ink-muted)]">{wT.inboxEmpty}</p>
+              <button
+                type="button"
+                onClick={() => openQuickAddWithDefaults({ scheduledDate: null, bucket: inboxBucket })}
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isFa ? 'ثبت سریع کار' : 'Quick Capture'}</span>
+              </button>
+            </div>
           ) : (
             <div className="space-y-2">
               {inboxTasks.map((tk) => (
@@ -718,7 +1048,7 @@ export const PlanView: React.FC = () => {
       )}
 
       {/* SECTION 2: EISENHOWER 2x2 SQUARE MATRIX */}
-      {plannerSection === 'eisenhower' && (
+      {activeSection === 'eisenhower' && (
         <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
           <div>
             <h2 className="text-base font-bold text-[var(--dl-ink)]">{wT.eisenhowerTitle}</h2>
@@ -753,13 +1083,187 @@ export const PlanView: React.FC = () => {
         </div>
       )}
 
-      {/* SECTIONS 3, 4, 5: BUDGET, FOCUS, HABITS */}
-      {plannerSection === 'budget' && <BudgetView />}
-      {plannerSection === 'focus' && <FocusView />}
-      {plannerSection === 'habits' && <HabitsView />}
+      {/* SECTIONS: FINANCE, FOCUS, HEALTH, HABITS, LISTS, REVIEWS */}
+      {activeSection === 'finance' && <BudgetView />}
+      {activeSection === 'focus' && <FocusView />}
+      {activeSection === 'health' && <HealthModuleView />}
+      {activeSection === 'habits' && <HabitsView />}
+      {activeSection === 'lists' && <ListsModuleView />}
+
+      {activeSection === 'reviews' && (
+        <div className="space-y-5" data-testid="reviews-section">
+          <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-[var(--dl-ink)] flex items-center gap-2">
+                  <PencilLine className="w-4 h-4 text-[var(--dl-primary)]" />
+                  <span>{isFa ? 'مرور و بازبینی ساختاریافته' : 'Structured Reviews'}</span>
+                </h2>
+                <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
+                  {isFa
+                    ? 'مرورهای روزانه، هفتگی و ماهانه خود را ثبت کنید و تاریخچه را در یک جا مرور نمایید.'
+                    : 'Capture daily, weekly, and monthly reflections and export printable reports.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs font-medium text-[var(--dl-ink)] hover:border-[var(--dl-primary)]"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{isFa ? 'چاپ / PDF' : 'Print / PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openInsights}
+                  className="rounded-xl bg-[var(--dl-primary-soft)] px-3 py-2 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+                >
+                  {isFa ? 'گزارش‌های تحلیلی' : 'Open Analytics'}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 rounded-xl bg-[var(--dl-surface-muted)] p-1 w-fit">
+              {(['daily', 'weekly', 'monthly'] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setReviewPeriod(p)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+                    reviewPeriod === p
+                      ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs'
+                      : 'text-[var(--dl-ink-muted)]'
+                  }`}
+                >
+                  {p === 'daily'
+                    ? isFa ? 'روزانه' : 'Daily'
+                    : p === 'weekly'
+                      ? isFa ? 'هفتگی' : 'Weekly'
+                      : isFa ? 'ماهانه' : 'Monthly'}
+                </button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!reviewWins.trim() && !reviewBlockers.trim()) return;
+                saveReflection({
+                  period: reviewPeriod,
+                  date: today,
+                  wins: reviewWins.trim(),
+                  blockers: reviewBlockers.trim(),
+                  notes: '',
+                  mood: reviewEnergy >= 4 ? 'Energized' : reviewEnergy === 3 ? 'Steady' : 'Reflective',
+                  energyLevel: reviewEnergy,
+                });
+                setReviewWins('');
+                setReviewBlockers('');
+              }}
+              className="grid grid-cols-1 md:grid-cols-2 gap-3"
+            >
+              <div>
+                <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                  {isFa ? 'دستاوردها و نکات مثبت' : 'Key wins & highlights'}
+                </label>
+                <textarea
+                  rows={3}
+                  value={reviewWins}
+                  onChange={(e) => setReviewWins(e.target.value)}
+                  placeholder={isFa ? 'چه کارهایی خوب پیش رفت؟' : 'What went well in this period?'}
+                  className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                  {isFa ? 'موانع و اصلاحات بعدی' : 'Blockers & adjustments'}
+                </label>
+                <textarea
+                  rows={3}
+                  value={reviewBlockers}
+                  onChange={(e) => setReviewBlockers(e.target.value)}
+                  placeholder={isFa ? 'چه چیزی تمرکز را مختل کرد؟' : 'What slowed momentum or needs adjusting?'}
+                  className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs text-[var(--dl-ink-muted)]">
+                  <span>{isFa ? 'سطح انرژی:' : 'Energy:'}</span>
+                  {[1, 2, 3, 4, 5].map((lv) => (
+                    <button
+                      key={lv}
+                      type="button"
+                      onClick={() => setReviewEnergy(lv)}
+                      className={`h-7 w-7 rounded-lg font-mono-num text-xs font-semibold ${
+                        reviewEnergy === lv
+                          ? 'bg-[var(--dl-primary)] text-white'
+                          : 'border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)]'
+                      }`}
+                    >
+                      {formatDigits(lv, digits)}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)] min-h-[40px]"
+                >
+                  {isFa ? 'ذخیره مرور' : 'Save Review'}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-3">
+            <h3 className="text-sm font-bold text-[var(--dl-ink)]">
+              {isFa ? 'تاریخچه مرورهای ثبت‌شده' : 'Saved Reflections'}
+            </h3>
+            {activeReviews.length === 0 ? (
+              <p className="py-6 text-center text-xs text-[var(--dl-ink-muted)]">
+                {isFa ? 'هنوز مروری ثبت نشده است.' : 'No reflections saved yet. Capture your first check-in above.'}
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {activeReviews.map((ref) => (
+                  <div
+                    key={ref.id}
+                    className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 flex items-start justify-between gap-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => openDetail({ kind: 'reflection', id: ref.id })}
+                      className="text-start flex-1 min-w-0 hover:text-[var(--dl-primary-text)]"
+                    >
+                      <div className="flex items-center gap-2 text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
+                        <span className="rounded bg-[var(--dl-primary-soft)] px-1.5 py-0.5 font-semibold text-[var(--dl-primary-soft-ink)] uppercase">
+                          {ref.period}
+                        </span>
+                        <span>{formatDateLabel(ref.date, calSys, digits, false, lang)}</span>
+                        <span>· {formatDigits(ref.energyLevel, digits)}/5</span>
+                      </div>
+                      <p className="mt-1.5 text-xs font-semibold text-[var(--dl-ink)] line-clamp-2">
+                        {ref.wins || ref.blockers || ref.mood}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteReflection(ref.id)}
+                      aria-label="Delete review"
+                      className="p-1 text-[var(--dl-ink-subtle)] hover:text-[var(--dl-danger)] shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* SECTION 6: PROJECTS (LIST | KANBAN | TIMELINE + MILESTONES & ARCHIVE) */}
-      {plannerSection === 'projects' && (
+      {activeSection === 'projects' && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
             <form
@@ -858,14 +1362,24 @@ export const PlanView: React.FC = () => {
                 return (
                   <div key={proj.id} className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3">
                     <div className="flex items-start justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setExpandedProjId(isExpanded ? null : proj.id)}
-                        className="text-start flex items-center gap-2 min-w-0"
-                      >
-                        <FolderKanban className="w-4 h-4 shrink-0" style={{ color: proj.color }} />
-                        <h3 className="text-sm font-bold text-[var(--dl-ink)] truncate">{proj.title}</h3>
-                      </button>
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedProjId(isExpanded ? null : proj.id)}
+                          aria-label={isExpanded ? 'Collapse milestones' : 'Expand milestones'}
+                          className="p-1 rounded text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)] shrink-0"
+                        >
+                          {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openDetail({ kind: 'project', id: proj.id })}
+                          className="text-start flex items-center gap-2 min-w-0 flex-1 hover:text-[var(--dl-primary-text)]"
+                        >
+                          <FolderKanban className="w-4 h-4 shrink-0" style={{ color: proj.color }} />
+                          <h3 className="text-sm font-bold text-[var(--dl-ink)] truncate">{proj.title}</h3>
+                        </button>
+                      </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="text-xs font-semibold text-[var(--dl-primary-text)] tabular-nums">
                           {formatDigits(stats.percent, digits)}
@@ -985,7 +1499,13 @@ export const PlanView: React.FC = () => {
                     </div>
                     {colProjects.map((proj) => (
                       <div key={proj.id} className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3 space-y-2">
-                        <div className="text-xs font-bold text-[var(--dl-ink)]">{proj.title}</div>
+                        <button
+                          type="button"
+                          onClick={() => openDetail({ kind: 'project', id: proj.id })}
+                          className="text-xs font-bold text-[var(--dl-ink)] hover:text-[var(--dl-primary-text)] text-start block w-full truncate"
+                        >
+                          {proj.title}
+                        </button>
                         <div className="flex items-center gap-1.5">
                           {colStatus !== 'active' && (
                             <button
@@ -1033,7 +1553,13 @@ export const PlanView: React.FC = () => {
                   return (
                     <div key={proj.id} className="space-y-1">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold text-[var(--dl-ink)]">{proj.title}</span>
+                        <button
+                          type="button"
+                          onClick={() => openDetail({ kind: 'project', id: proj.id })}
+                          className="font-bold text-[var(--dl-ink)] hover:text-[var(--dl-primary-text)] text-start"
+                        >
+                          {proj.title}
+                        </button>
                         <span className="text-[var(--dl-ink-muted)] tabular-nums">
                           {proj.startDate ? formatDateLabel(proj.startDate, calSys, digits, false, lang) : '—'} →{' '}
                           {proj.deadline ? formatDateLabel(proj.deadline, calSys, digits, true, lang) : 'Open'}
@@ -1051,7 +1577,7 @@ export const PlanView: React.FC = () => {
       )}
 
       {/* SECTION 7: GOALS TREE (4-LANE CASCADING + FULL TREE CHART MODAL PRESERVED) */}
-      {plannerSection === 'goals' && (
+      {activeSection === 'goals' && (
         <div className="space-y-4">
           <form onSubmit={handleCreateMainPlan} className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3">
             <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2">
@@ -1258,7 +1784,7 @@ export const PlanView: React.FC = () => {
       )}
 
       {/* SECTION 8: TIME-GROUPED DEADLINES */}
-      {plannerSection === 'deadlines' && (
+      {activeSection === 'deadlines' && (
         <div className="space-y-4">
           {[
             { label: isFa ? 'عقب‌افتاده' : 'Overdue', items: deadlines.filter((d) => d.daysRemaining < 0), tone: 'text-[var(--dl-danger)]' },
@@ -1279,9 +1805,7 @@ export const PlanView: React.FC = () => {
                     <div key={`${d.kind}-${d.id}`} className="flex items-center justify-between gap-3 py-2.5 text-xs">
                       <button
                         type="button"
-                        onClick={() => {
-                          if (d.kind === 'task') setSelectedTaskId(d.id);
-                        }}
+                        onClick={() => openDetail({ kind: d.kind, id: d.id })}
                         className="text-start font-semibold text-[var(--dl-ink)] hover:text-[var(--dl-primary-text)]"
                       >
                         {d.title}
@@ -1311,7 +1835,7 @@ export const PlanView: React.FC = () => {
       )}
 
       {/* SECTION 9: SEASONS (PRESERVED WITH + ADD GOAL & +1/-1) */}
-      {plannerSection === 'seasons' && (
+      {activeSection === 'seasons' && (
         <div className="space-y-4">
           {store.seasons
             .filter((s) => !s.deletedAt)
@@ -1336,7 +1860,13 @@ export const PlanView: React.FC = () => {
                       return (
                         <div key={g.id} className="rounded-xl border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] p-3.5">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-[var(--dl-ink)]">{g.title}</span>
+                            <button
+                              type="button"
+                              onClick={() => openDetail({ kind: 'seasonGoal', id: g.id })}
+                              className="text-xs font-semibold text-[var(--dl-ink)] hover:text-[var(--dl-primary-text)] text-start"
+                            >
+                              {g.title}
+                            </button>
                             <span className="text-xs text-[var(--dl-primary-text)] tabular-nums">
                               {formatDigits(g.currentCount, digits)} / {formatDigits(g.targetCount, digits)} {g.unit}
                             </span>
@@ -1399,7 +1929,7 @@ export const PlanView: React.FC = () => {
       )}
 
       {/* SECTION 10: COACH (PRESERVED) */}
-      {plannerSection === 'coach' && (
+      {activeSection === 'coach' && (
         <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-bold text-[var(--dl-ink)] flex items-center gap-2">
@@ -1442,7 +1972,7 @@ export const PlanView: React.FC = () => {
       )}
 
       {/* SECTION 11: TEMPLATES (PRESERVED) */}
-      {plannerSection === 'templates' && (
+      {activeSection === 'templates' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {store.templates
             .filter((tpl) => !tpl.deletedAt)
@@ -1479,7 +2009,7 @@ export const PlanView: React.FC = () => {
       )}
 
       {/* SECTION 12: WON'T DO & ARCHIVE/TRASH (PRESERVED) */}
-      {plannerSection === 'wontdo' && (
+      {activeSection === 'wontdo' && (
         <div className="space-y-5">
           <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5">
             <h2 className="text-base font-bold text-[var(--dl-ink)] mb-3">

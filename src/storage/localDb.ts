@@ -1,5 +1,6 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import {
+  DEFAULT_PLANNER_MODULES,
   DaylineStoreSchema,
   type DaylineStore,
   type DeviceInfo,
@@ -61,6 +62,16 @@ function normalizeLoadedStore(store: DaylineStore, today: string): { store: Dayl
     const bounds = getMonthBoundsIso(today);
     store.moneySettings.budgetStart = store.moneySettings.budgetStart || bounds.start;
     store.moneySettings.budgetEnd = store.moneySettings.budgetEnd || bounds.end;
+    changed = true;
+  }
+  const existingModIds = new Set((store.preferences.plannerModules ?? []).map((m) => m.id));
+  const missingMods = DEFAULT_PLANNER_MODULES.filter((m) => !existingModIds.has(m.id));
+  if (missingMods.length > 0) {
+    const startOrder = store.preferences.plannerModules.length;
+    store.preferences.plannerModules = [
+      ...store.preferences.plannerModules,
+      ...missingMods.map((m, idx) => ({ ...m, order: startOrder + idx })),
+    ];
     changed = true;
   }
   const additions = materializeRollingOccurrences(
@@ -160,6 +171,8 @@ export async function loadLocalStore(namespace = 'guest', seedOnMissing = true):
     seeded.classExceptions = [];
     seeded.medications = [];
     seeded.medicationLogs = [];
+    seeded.exerciseLogs = [];
+    seeded.menstrualCycles = [];
     seeded.reusableLists = [];
     seeded.moneyEntries = [];
     seeded.financialAccounts = [];

@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_PLANNER_MODULES,
   DaylineStoreSchema,
   LegacyV30BackupSchema,
   type ActiveFocusTimer,
@@ -8,17 +9,21 @@ import {
   type ClassSchedule,
   type DaylineStore,
   type DeviceInfo,
+  type ExerciseLog,
   type FinancialAccount,
   type FocusSession,
   type Habit,
   type HabitLog,
+  type HealthSettings,
   type LegacyV30Backup,
   type Medication,
   type MedicationLog,
+  type MenstrualCycleLog,
   type MoneyEntry,
   type MoneySettings,
   type OutboxMutation,
   type Plan,
+  type PlannerModuleConfig,
   type Project,
   type RecurrenceSeries,
   type Reflection,
@@ -34,6 +39,7 @@ import {
   type Task,
   type TaskStatus,
   type UserPreferences,
+  type ViewPreferences,
 } from '../schema/dayline';
 import {
   claimLegacyHubOnServer,
@@ -84,32 +90,80 @@ export type NavTab = 'today' | 'timeline' | 'calendar' | 'plan' | 'settings';
 
 export type PlannerSection =
   | 'overview'
+  | 'master_planner'
   | 'inbox'
   | 'eisenhower'
+  | 'finance'
   | 'budget'
   | 'focus'
+  | 'health'
   | 'habits'
+  | 'reviews'
   | 'projects'
   | 'goals'
   | 'seasons'
   | 'coach'
   | 'wontdo'
   | 'deadlines'
+  | 'lists'
   | 'templates';
 
 export type SettingsSection =
   | 'launcher'
   | 'account'
   | 'appearance'
+  | 'notifications'
   | 'dashboard'
+  | 'planner_layout'
   | 'scheduling'
+  | 'focus_prefs'
+  | 'review_prefs'
   | 'tags'
   | 'classes'
   | 'medicine'
+  | 'health'
   | 'lists'
   | 'analytics'
   | 'sync'
   | 'integrations';
+
+export type HealthSubsection = 'overview' | 'medicine' | 'cycle' | 'exercise' | 'import';
+
+export type DetailEntityKind =
+  | 'task'
+  | 'project'
+  | 'plan'
+  | 'seasonGoal'
+  | 'class'
+  | 'habit'
+  | 'money'
+  | 'medication'
+  | 'exercise'
+  | 'cycle'
+  | 'list'
+  | 'focus'
+  | 'reflection';
+
+export interface DetailTarget {
+  kind: DetailEntityKind;
+  id: string;
+}
+
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'offline' | 'pending' | 'error';
+
+export type QuickAddEntityType =
+  | 'task'
+  | 'appointment'
+  | 'expense'
+  | 'income'
+  | 'project'
+  | 'goal'
+  | 'class'
+  | 'medication'
+  | 'exercise'
+  | 'cycle'
+  | 'habit'
+  | 'list';
 
 export interface QuickAddDefaults {
   scheduledDate?: string | null;
@@ -119,6 +173,7 @@ export interface QuickAddDefaults {
   planId?: string | null;
   projectId?: string | null;
   kind?: 'task' | 'appointment';
+  defaultType?: QuickAddEntityType;
   bucket?: Task['bucket'];
 }
 
@@ -148,6 +203,7 @@ interface DaylineContextValue {
   legacyClaimAvailable: boolean;
   quarantinedRecovery: QuarantinedRecoveryState | null;
   googlePendingCreate: GooglePendingCreateState | null;
+  saveStatus: SaveStatus;
 
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
@@ -155,13 +211,21 @@ interface DaylineContextValue {
   setPlannerSection: (sec: PlannerSection) => void;
   settingsSection: SettingsSection;
   setSettingsSection: (sec: SettingsSection) => void;
+  healthSubsection: HealthSubsection;
+  setHealthSubsection: (sub: HealthSubsection) => void;
   tagsSectionFilter: TagSection;
   setTagsSectionFilter: (sec: TagSection) => void;
   openPlannerSection: (sec: PlannerSection) => void;
   openSettingsSection: (sec: SettingsSection) => void;
+  openHealthSection: (sub?: HealthSubsection, via?: 'plan' | 'settings') => void;
   openPlannerTagsManager: (section?: TagSection) => void;
   openInsights: () => void;
 
+  detailTarget: DetailTarget | null;
+  detailStack: DetailTarget[];
+  openDetail: (target: DetailTarget, opts?: { push?: boolean }) => void;
+  popDetail: () => void;
+  closeDetail: () => void;
   selectedTaskId: string | null;
   setSelectedTaskId: (id: string | null) => void;
   quickAddOpen: boolean;
@@ -221,6 +285,8 @@ interface DaylineContextValue {
   updateTag: (id: string, patch: Partial<Tag>) => void;
   deleteTag: (id: string) => void;
   createSeasonGoal: (seasonId: string, title: string, targetCount: number, unit: string) => void;
+  updateSeasonGoal: (goalId: string, patch: Partial<SeasonGoal>) => void;
+  deleteSeasonGoal: (goalId: string) => void;
   incrementSeasonGoal: (goalId: string, delta: number) => void;
   applyTemplateToDay: (templateId: string, dateIso: string) => void;
 
@@ -243,6 +309,8 @@ interface DaylineContextValue {
 
   // Focus & Timestamp-Recoverable Active Timer & Reflections
   recordFocusSession: (session: Omit<FocusSession, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  updateFocusSession: (id: string, patch: Partial<FocusSession>) => void;
+  deleteFocusSession: (id: string) => void;
   startFocusTimer: (opts: {
     mode: ActiveFocusTimer['mode'];
     workMinutes: number;
@@ -256,8 +324,9 @@ interface DaylineContextValue {
   resetFocusTimer: () => void;
   completeFocusTimer: () => void;
   saveReflection: (input: Omit<Reflection, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  deleteReflection: (id: string) => void;
 
-  // Classes & Medications & Reusable Lists
+  // Classes, Medications, Health (Exercise & Cycle) & Reusable Lists
   createClass: (input: Omit<ClassSchedule, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
   updateClass: (id: string, patch: Partial<ClassSchedule>) => void;
   deleteClass: (id: string) => void;
@@ -267,6 +336,18 @@ interface DaylineContextValue {
   updateMedication: (id: string, patch: Partial<Medication>) => void;
   deleteMedication: (id: string) => void;
   logMedicationDose: (medicationId: string, date: string, scheduledTime: string, status: MedicationLog['status'], note?: string) => void;
+
+  createExerciseLog: (input: Omit<ExerciseLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  updateExerciseLog: (id: string, patch: Partial<ExerciseLog>) => void;
+  deleteExerciseLog: (id: string) => void;
+
+  createMenstrualCycle: (input: Omit<MenstrualCycleLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  updateMenstrualCycle: (id: string, patch: Partial<MenstrualCycleLog>) => void;
+  deleteMenstrualCycle: (id: string) => void;
+  importHealthData: (
+    exercises: Array<Omit<ExerciseLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>>,
+    cycles: Array<Omit<MenstrualCycleLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>>
+  ) => void;
 
   createReusableList: (input: Omit<ReusableList, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
   updateReusableList: (id: string, patch: Partial<ReusableList>) => void;
@@ -305,6 +386,10 @@ interface DaylineContextValue {
 
   // Preferences & Sync
   updatePreferences: (patch: Partial<UserPreferences>) => void;
+  updateViewPreferences: (patch: Partial<ViewPreferences>) => void;
+  updatePlannerModules: (modules: PlannerModuleConfig[]) => void;
+  resetPlannerModulesDefault: () => void;
+  updateHealthSettings: (patch: Partial<HealthSettings>) => void;
   syncNow: (explicitManual?: boolean) => Promise<void>;
   resolveConflict: (conflictId: string, choice: 'local' | 'remote') => void;
   removeDevice: (deviceId: string) => void;
@@ -344,6 +429,8 @@ const COLLECTION_KEYS = [
   'classExceptions',
   'medications',
   'medicationLogs',
+  'exerciseLogs',
+  'menstrualCycles',
   'reusableLists',
   'moneyEntries',
   'financialAccounts',
@@ -475,15 +562,54 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const [googlePendingCreate, setGooglePendingCreate] = useState<GooglePendingCreateState | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavTab>('today');
-  const [plannerSection, setPlannerSection] = useState<PlannerSection>('overview');
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>('launcher');
+  const [plannerSection, setPlannerSectionState] = useState<PlannerSection>('overview');
+  const [settingsSection, setSettingsSectionState] = useState<SettingsSection>('launcher');
+  const [healthSubsection, setHealthSubsection] = useState<HealthSubsection>('overview');
   const [tagsSectionFilter, setTagsSectionFilter] = useState<TagSection>('all');
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [detailStack, setDetailStack] = useState<DetailTarget[]>([]);
+  const [isSavingPulse, setIsSavingPulse] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
   const [quickAddOpen, setQuickAddOpenState] = useState(false);
   const [quickAddDefaults, setQuickAddDefaults] = useState<QuickAddDefaults | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const detailTarget = detailStack.length > 0 ? detailStack[detailStack.length - 1] : null;
+  const selectedTaskId = detailTarget?.kind === 'task' ? detailTarget.id : null;
+
+  const openDetail = useCallback((target: DetailTarget, opts?: { push?: boolean }) => {
+    setDetailStack((prev) => {
+      const top = prev[prev.length - 1];
+      if (top && top.kind === target.kind && top.id === target.id) return prev;
+      if (opts?.push && prev.length > 0) return [...prev, target];
+      return [target];
+    });
+  }, []);
+
+  const popDetail = useCallback(() => {
+    setDetailStack((prev) => prev.slice(0, -1));
+  }, []);
+
+  const closeDetail = useCallback(() => {
+    setDetailStack([]);
+  }, []);
+
+  const setSelectedTaskId = useCallback((id: string | null) => {
+    if (id === null) {
+      setDetailStack([]);
+    } else {
+      setDetailStack([{ kind: 'task', id }]);
+    }
+  }, []);
+
+  const setPlannerSection = useCallback((sec: PlannerSection) => {
+    setPlannerSectionState(sec === 'budget' ? 'finance' : sec);
+  }, []);
+
+  const setSettingsSection = useCallback((sec: SettingsSection) => {
+    setSettingsSectionState(sec === 'medicine' ? 'health' : sec);
+  }, []);
 
   const namespace = authUser ? `user-${authUser.id}` : 'guest';
   const namespaceRef = useRef(namespace);
@@ -492,7 +618,20 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const hlcRef = useRef<HlcState>(createHlcState(getOrCreateDeviceId()));
   const undoStackRef = useRef<DaylineStore[]>([]);
   const toastTimerRef = useRef<number | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
   const syncInFlightRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   const setQuickAddOpen = useCallback((open: boolean) => {
     if (!open) setQuickAddDefaults(null);
@@ -507,23 +646,34 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const openPlannerSection = useCallback((sec: PlannerSection) => {
     setPlannerSection(sec);
     setActiveTab('plan');
-  }, []);
+  }, [setPlannerSection]);
 
   const openSettingsSection = useCallback((sec: SettingsSection) => {
     setSettingsSection(sec);
     setActiveTab('settings');
-  }, []);
+  }, [setSettingsSection]);
+
+  const openHealthSection = useCallback((sub: HealthSubsection = 'overview', via: 'plan' | 'settings' = 'plan') => {
+    setHealthSubsection(sub);
+    if (via === 'settings') {
+      setSettingsSection('health');
+      setActiveTab('settings');
+    } else {
+      setPlannerSection('health');
+      setActiveTab('plan');
+    }
+  }, [setPlannerSection, setSettingsSection]);
 
   const openPlannerTagsManager = useCallback((section: TagSection = 'all') => {
     setTagsSectionFilter(section);
     setSettingsSection('tags');
     setActiveTab('settings');
-  }, []);
+  }, [setSettingsSection]);
 
   const openInsights = useCallback(() => {
     setSettingsSection('analytics');
     setActiveTab('settings');
-  }, []);
+  }, [setSettingsSection]);
 
   const showToast = useCallback((text: string, canUndo = false) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -611,6 +761,10 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     (
       updater: (prev: DaylineStore, nowIso: string) => { next: DaylineStore; mutations?: OutboxMutation[]; toastText?: string; undoable?: boolean }
     ) => {
+      setIsSavingPulse(true);
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => setIsSavingPulse(false), 450);
+
       setStore((prev) => {
         if (!prev) return prev;
         const nowIso = new Date().toISOString();
@@ -631,6 +785,14 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     },
     [showToast]
   );
+
+  const saveStatus: SaveStatus = useMemo(() => {
+    if (!isOnline) return 'offline';
+    if (isSavingPulse) return 'saving';
+    if (store?.outbox.some((m) => m.status === 'failed')) return 'error';
+    if (authUser && store?.outbox.some((m) => m.status === 'local' || m.status === 'pending')) return 'pending';
+    return 'saved';
+  }, [isOnline, isSavingPulse, store?.outbox, authUser]);
 
   const syncNow = useCallback(
     async (explicitManual = false) => {
@@ -1415,13 +1577,46 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     (subtaskId: string) => {
       mutateStore((prev, nowIso) => {
         const muts: OutboxMutation[] = [];
+        let targetTaskId: string | null = null;
         const subtasks = prev.subtasks.map((s) => {
           if (s.id !== subtaskId) return s;
+          targetTaskId = s.taskId;
           const u = { ...s, done: !s.done, version: s.version + 1, updatedAt: nowIso };
           muts.push(makeMutation(prev.deviceId, 'subtasks', u.id, 'upsert', u, s.version, nowIso));
           return u;
         });
-        return { next: { ...prev, subtasks }, mutations: muts };
+
+        let tasks = prev.tasks;
+        let toastText: string | undefined;
+        let undoable = false;
+        if (targetTaskId) {
+          const siblingSubs = subtasks.filter((s) => s.taskId === targetTaskId && !s.deletedAt);
+          const ownerTask = prev.tasks.find((t) => t.id === targetTaskId && !t.deletedAt);
+          if (ownerTask && siblingSubs.length > 0) {
+            const allDone = siblingSubs.every((s) => s.done);
+            if (allDone && ownerTask.status === 'pending') {
+              tasks = prev.tasks.map((t) => {
+                if (t.id !== ownerTask.id) return t;
+                const u: Task = { ...t, status: 'done', version: t.version + 1, updatedAt: nowIso };
+                muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+                return u;
+              });
+              toastText =
+                prev.preferences.language === 'fa'
+                  ? `همه زیرتسک‌های «${ownerTask.title}» انجام شد · تسک تکمیل شد`
+                  : `All subtasks done · "${ownerTask.title}" completed`;
+              undoable = true;
+            } else if (!allDone && ownerTask.status === 'done') {
+              tasks = prev.tasks.map((t) => {
+                if (t.id !== ownerTask.id) return t;
+                const u: Task = { ...t, status: 'pending', version: t.version + 1, updatedAt: nowIso };
+                muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+                return u;
+              });
+            }
+          }
+        }
+        return { next: { ...prev, subtasks, tasks }, mutations: muts, toastText, undoable };
       });
     },
     [mutateStore, makeMutation]
@@ -1431,13 +1626,30 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     (subtaskId: string) => {
       mutateStore((prev, nowIso) => {
         const muts: OutboxMutation[] = [];
+        let targetTaskId: string | null = null;
         const subtasks = prev.subtasks.map((s) => {
           if (s.id !== subtaskId) return s;
+          targetTaskId = s.taskId;
           const u = { ...s, deletedAt: nowIso, version: s.version + 1, updatedAt: nowIso };
           muts.push(makeMutation(prev.deviceId, 'subtasks', u.id, 'delete', u, s.version, nowIso));
           return u;
         });
-        return { next: { ...prev, subtasks }, mutations: muts };
+
+        let tasks = prev.tasks;
+        if (targetTaskId) {
+          const siblingSubs = subtasks.filter((s) => s.taskId === targetTaskId && !s.deletedAt);
+          const ownerTask = prev.tasks.find((t) => t.id === targetTaskId && !t.deletedAt);
+          if (ownerTask && siblingSubs.length > 0 && siblingSubs.every((s) => s.done) && ownerTask.status === 'pending') {
+            tasks = prev.tasks.map((t) => {
+              if (t.id !== ownerTask.id) return t;
+              const u: Task = { ...t, status: 'done', version: t.version + 1, updatedAt: nowIso };
+              muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+              return u;
+            });
+          }
+        }
+
+        return { next: { ...prev, subtasks, tasks }, mutations: muts, undoable: true };
       });
     },
     [mutateStore, makeMutation]
@@ -1701,6 +1913,38 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           return u;
         });
         return { next: { ...prev, seasonGoals }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateSeasonGoal = useCallback(
+    (goalId: string, patch: Partial<SeasonGoal>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const seasonGoals = prev.seasonGoals.map((g) => {
+          if (g.id !== goalId) return g;
+          const u = { ...g, ...patch, version: g.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'seasonGoals', u.id, 'upsert', u, g.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, seasonGoals }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteSeasonGoal = useCallback(
+    (goalId: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const seasonGoals = prev.seasonGoals.map((g) => {
+          if (g.id !== goalId) return g;
+          const u = { ...g, deletedAt: nowIso, version: g.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'seasonGoals', u.id, 'delete', u, g.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, seasonGoals }, mutations: muts, undoable: true };
       });
     },
     [mutateStore, makeMutation]
@@ -2370,6 +2614,54 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  const deleteReflection = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const reflections = prev.reflections.map((r) => {
+          if (r.id !== id) return r;
+          const u = { ...r, deletedAt: nowIso, version: r.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'reflections', u.id, 'delete', u, r.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, reflections }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateFocusSession = useCallback(
+    (id: string, patch: Partial<FocusSession>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const focusSessions = prev.focusSessions.map((f) => {
+          if (f.id !== id) return f;
+          const u = { ...f, ...patch, version: f.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'focusSessions', u.id, 'upsert', u, f.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, focusSessions }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteFocusSession = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const focusSessions = prev.focusSessions.map((f) => {
+          if (f.id !== id) return f;
+          const u = { ...f, deletedAt: nowIso, version: f.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'focusSessions', u.id, 'delete', u, f.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, focusSessions }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
   // ---------- Classes, Medications, Reusable Lists ----------
 
   const createClass = useCallback(
@@ -2548,6 +2840,164 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         return {
           next: { ...prev, medicationLogs: [...prev.medicationLogs, created] },
           mutations: [makeMutation(prev.deviceId, 'medicationLogs', created.id, 'upsert', created, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const createExerciseLog = useCallback(
+    (input: Omit<ExerciseLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
+      mutateStore((prev, nowIso) => {
+        const entry: ExerciseLog = {
+          ...input,
+          id: `ex-${crypto.randomUUID()}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, exerciseLogs: [entry, ...(prev.exerciseLogs ?? [])] },
+          mutations: [makeMutation(prev.deviceId, 'exerciseLogs', entry.id, 'upsert', entry, 0, nowIso)],
+          toastText: prev.preferences.language === 'fa' ? `تمرین «${entry.activityType}» ثبت شد` : `Logged ${entry.activityType}`,
+          undoable: true,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateExerciseLog = useCallback(
+    (id: string, patch: Partial<ExerciseLog>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const exerciseLogs = (prev.exerciseLogs ?? []).map((ex) => {
+          if (ex.id !== id) return ex;
+          const u = { ...ex, ...patch, version: ex.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'exerciseLogs', u.id, 'upsert', u, ex.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, exerciseLogs }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteExerciseLog = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const exerciseLogs = (prev.exerciseLogs ?? []).map((ex) => {
+          if (ex.id !== id) return ex;
+          const u = { ...ex, deletedAt: nowIso, version: ex.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'exerciseLogs', u.id, 'delete', u, ex.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, exerciseLogs }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const createMenstrualCycle = useCallback(
+    (input: Omit<MenstrualCycleLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => {
+      mutateStore((prev, nowIso) => {
+        const entry: MenstrualCycleLog = {
+          ...input,
+          id: `cyc-${crypto.randomUUID()}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: {
+            ...prev,
+            menstrualCycles: [entry, ...(prev.menstrualCycles ?? [])],
+            preferences: prev.preferences.healthSettings.cycleTrackingEnabled
+              ? prev.preferences
+              : {
+                  ...prev.preferences,
+                  healthSettings: { ...prev.preferences.healthSettings, cycleTrackingEnabled: true },
+                },
+          },
+          mutations: [makeMutation(prev.deviceId, 'menstrualCycles', entry.id, 'upsert', entry, 0, nowIso)],
+          toastText: prev.preferences.language === 'fa' ? 'سابقه چرخه ثبت شد' : 'Cycle entry recorded',
+          undoable: true,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateMenstrualCycle = useCallback(
+    (id: string, patch: Partial<MenstrualCycleLog>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const menstrualCycles = (prev.menstrualCycles ?? []).map((c) => {
+          if (c.id !== id) return c;
+          const u = { ...c, ...patch, version: c.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'menstrualCycles', u.id, 'upsert', u, c.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, menstrualCycles }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteMenstrualCycle = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const menstrualCycles = (prev.menstrualCycles ?? []).map((c) => {
+          if (c.id !== id) return c;
+          const u = { ...c, deletedAt: nowIso, version: c.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'menstrualCycles', u.id, 'delete', u, c.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, menstrualCycles }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const importHealthData = useCallback(
+    (
+      exercises: Array<Omit<ExerciseLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>>,
+      cycles: Array<Omit<MenstrualCycleLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>>
+    ) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const newExercises: ExerciseLog[] = exercises.map((ex) => {
+          const item: ExerciseLog = { ...ex, id: `ex-${crypto.randomUUID()}`, version: 1, updatedAt: nowIso, deletedAt: null };
+          muts.push(makeMutation(prev.deviceId, 'exerciseLogs', item.id, 'upsert', item, 0, nowIso));
+          return item;
+        });
+        const newCycles: MenstrualCycleLog[] = cycles.map((cy) => {
+          const item: MenstrualCycleLog = { ...cy, id: `cyc-${crypto.randomUUID()}`, version: 1, updatedAt: nowIso, deletedAt: null };
+          muts.push(makeMutation(prev.deviceId, 'menstrualCycles', item.id, 'upsert', item, 0, nowIso));
+          return item;
+        });
+        const total = newExercises.length + newCycles.length;
+        return {
+          next: {
+            ...prev,
+            exerciseLogs: [...newExercises, ...(prev.exerciseLogs ?? [])],
+            menstrualCycles: [...newCycles, ...(prev.menstrualCycles ?? [])],
+            preferences:
+              newCycles.length > 0 && !prev.preferences.healthSettings.cycleTrackingEnabled
+                ? {
+                    ...prev.preferences,
+                    healthSettings: { ...prev.preferences.healthSettings, cycleTrackingEnabled: true },
+                  }
+                : prev.preferences,
+          },
+          mutations: muts,
+          toastText:
+            prev.preferences.language === 'fa'
+              ? `${total} رکورد سلامت با موفقیت وارد شد`
+              : `Imported ${total} health record${total === 1 ? '' : 's'}`,
+          undoable: true,
         };
       });
     },
@@ -3266,6 +3716,68 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  const updateViewPreferences = useCallback(
+    (patch: Partial<ViewPreferences>) => {
+      mutateStore((prev, nowIso) => {
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          viewPreferences: { ...prev.preferences.viewPreferences, ...patch },
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updatePlannerModules = useCallback(
+    (modules: PlannerModuleConfig[]) => {
+      mutateStore((prev, nowIso) => {
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          plannerModules: modules.map((m, idx) => ({ ...m, order: idx })),
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const resetPlannerModulesDefault = useCallback(() => {
+    mutateStore((prev, nowIso) => {
+      const nextPrefs: UserPreferences = {
+        ...prev.preferences,
+        plannerModules: DEFAULT_PLANNER_MODULES.map((m) => ({ ...m })),
+      };
+      return {
+        next: { ...prev, preferences: nextPrefs },
+        mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        toastText: prev.preferences.language === 'fa' ? 'چیدمان برنامه‌ریز به حالت پیش‌فرض بازگشت' : 'Planner layout reset to default',
+      };
+    });
+  }, [mutateStore, makeMutation]);
+
+  const updateHealthSettings = useCallback(
+    (patch: Partial<HealthSettings>) => {
+      mutateStore((prev, nowIso) => {
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          healthSettings: { ...prev.preferences.healthSettings, ...patch },
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
   const resolveConflict = useCallback(
     (conflictId: string, choice: 'local' | 'remote') => {
       mutateStore((prev, nowIso) => {
@@ -3783,18 +4295,27 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       legacyClaimAvailable,
       quarantinedRecovery,
       googlePendingCreate,
+      saveStatus,
       activeTab,
       setActiveTab,
       plannerSection,
       setPlannerSection,
       settingsSection,
       setSettingsSection,
+      healthSubsection,
+      setHealthSubsection,
       tagsSectionFilter,
       setTagsSectionFilter,
       openPlannerSection,
       openSettingsSection,
+      openHealthSection,
       openPlannerTagsManager,
       openInsights,
+      detailTarget,
+      detailStack,
+      openDetail,
+      popDetail,
+      closeDetail,
       selectedTaskId,
       setSelectedTaskId,
       quickAddOpen,
@@ -3846,6 +4367,8 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       updateTag,
       deleteTag,
       createSeasonGoal,
+      updateSeasonGoal,
+      deleteSeasonGoal,
       incrementSeasonGoal,
       applyTemplateToDay,
       createHabit,
@@ -3858,12 +4381,15 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       skipRecurrenceOccurrence,
       updateRecurrenceWithScope,
       recordFocusSession,
+      updateFocusSession,
+      deleteFocusSession,
       startFocusTimer,
       pauseFocusTimer,
       resumeFocusTimer,
       resetFocusTimer,
       completeFocusTimer,
       saveReflection,
+      deleteReflection,
       createClass,
       updateClass,
       deleteClass,
@@ -3872,6 +4398,13 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       updateMedication,
       deleteMedication,
       logMedicationDose,
+      createExerciseLog,
+      updateExerciseLog,
+      deleteExerciseLog,
+      createMenstrualCycle,
+      updateMenstrualCycle,
+      deleteMenstrualCycle,
+      importHealthData,
       createReusableList,
       updateReusableList,
       deleteReusableList,
@@ -3900,6 +4433,10 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       importGoogleCalendarEvents,
       exportTasksToGoogleCalendar,
       updatePreferences,
+      updateViewPreferences,
+      updatePlannerModules,
+      resetPlannerModulesDefault,
+      updateHealthSettings,
       syncNow,
       resolveConflict,
       removeDevice,
@@ -3920,15 +4457,26 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       legacyClaimAvailable,
       quarantinedRecovery,
       googlePendingCreate,
+      saveStatus,
       activeTab,
       plannerSection,
+      setPlannerSection,
       settingsSection,
+      setSettingsSection,
+      healthSubsection,
       tagsSectionFilter,
       openPlannerSection,
       openSettingsSection,
+      openHealthSection,
       openPlannerTagsManager,
       openInsights,
+      detailTarget,
+      detailStack,
+      openDetail,
+      popDetail,
+      closeDetail,
       selectedTaskId,
+      setSelectedTaskId,
       quickAddOpen,
       setQuickAddOpen,
       quickAddDefaults,
@@ -3976,6 +4524,8 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       updateTag,
       deleteTag,
       createSeasonGoal,
+      updateSeasonGoal,
+      deleteSeasonGoal,
       incrementSeasonGoal,
       applyTemplateToDay,
       createHabit,
@@ -3988,12 +4538,15 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       skipRecurrenceOccurrence,
       updateRecurrenceWithScope,
       recordFocusSession,
+      updateFocusSession,
+      deleteFocusSession,
       startFocusTimer,
       pauseFocusTimer,
       resumeFocusTimer,
       resetFocusTimer,
       completeFocusTimer,
       saveReflection,
+      deleteReflection,
       createClass,
       updateClass,
       deleteClass,
@@ -4002,6 +4555,13 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       updateMedication,
       deleteMedication,
       logMedicationDose,
+      createExerciseLog,
+      updateExerciseLog,
+      deleteExerciseLog,
+      createMenstrualCycle,
+      updateMenstrualCycle,
+      deleteMenstrualCycle,
+      importHealthData,
       createReusableList,
       updateReusableList,
       deleteReusableList,
@@ -4030,6 +4590,10 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       importGoogleCalendarEvents,
       exportTasksToGoogleCalendar,
       updatePreferences,
+      updateViewPreferences,
+      updatePlannerModules,
+      resetPlannerModulesDefault,
+      updateHealthSettings,
       syncNow,
       resolveConflict,
       removeDevice,

@@ -33,7 +33,11 @@ import {
   projectClassesForDateRange,
   projectMedicationDosesForDate,
   computeAnalyticsSummary,
+  computeTaskDurationRollup,
+  predictMenstrualCycleWindows,
+  parseManualHealthImport,
 } from './planner';
+import { DaylineStoreSchema, DEFAULT_PLANNER_MODULES } from '../schema/dayline';
 import { analyzeAndProposeSchedule } from './scheduler';
 import { exportDaylineToICS, parseICSFileToEvents } from './ics';
 import {
@@ -627,4 +631,77 @@ test('Habits rest days preserve streaks and Classes/Medicine project cleanly wit
   assert.equal(parsedIcs.length, 2);
   assert.equal(parsedIcs[1].title, 'Algorithms');
 });
+
+test('Task duration rollups, menstrual prediction, manual health import, and schema backward compatibility', () => {
+  const seed = createInitialSeedStore('dev-ux');
+  const t = seed.tasks[0];
+  const subs: Subtask[] = [
+    { id: 'r1', taskId: t.id, title: 'Step 1', done: true, estimatedMinutes: 20, sortOrder: 1, version: 1, updatedAt: t.updatedAt, deletedAt: null },
+    { id: 'r2', taskId: t.id, title: 'Step 2', done: false, estimatedMinutes: 25, sortOrder: 2, version: 1, updatedAt: t.updatedAt, deletedAt: null },
+  ];
+  const rollup = computeTaskDurationRollup({ ...t, estimatedMinutes: 30, actualMinutes: 10 }, subs);
+  assert.equal(rollup.subtaskEstimatedMinutes, 45);
+  assert.equal(rollup.totalEstimatedMinutes, 45);
+  assert.equal(rollup.remainingMinutes, 15);
+
+  const cyclePred = predictMenstrualCycleWindows(
+    [
+      { id: 'c1', startDate: '2026-10-01', endDate: '2026-10-05', flowLevel: 'medium', symptoms: [], notes: '', source: 'manual', version: 1, updatedAt: '2026-10-01T00:00:00Z', deletedAt: null },
+      { id: 'c2', startDate: '2026-10-29', endDate: '2026-11-02', flowLevel: 'medium', symptoms: [], notes: '', source: 'manual', version: 1, updatedAt: '2026-10-29T00:00:00Z', deletedAt: null },
+    ],
+    { cycleTrackingEnabled: true, averageCycleLengthDays: 28, averagePeriodLengthDays: 5, showCyclePredictions: true },
+    '2026-10-01',
+    '2026-12-10',
+    '2026-11-10'
+  );
+  assert.equal(cyclePred.recordedPeriodDates.has('2026-10-01'), true);
+  assert.equal(cyclePred.recordedPeriodDates.has('2026-10-29'), true);
+  assert.equal(cyclePred.nextPredictedStart, '2026-11-26');
+  assert.equal(cyclePred.predictedPeriodDates.has('2026-11-26'), true);
+  assert.equal(cyclePred.currentCycleDay, 13);
+
+  // Manual CSV + JSON import parsing
+  const csvRes = parseManualHealthImport('date,activity,durationMinutes,intensity,distanceKm,calories\n2026-11-20,Running,40,vigorous,6.2,410');
+  assert.equal(csvRes.format, 'csv');
+  assert.equal(csvRes.exercises.length, 1);
+  assert.equal(csvRes.exercises[0].activityType, 'Running');
+
+  const jsonRes = parseManualHealthImport(JSON.stringify({
+    exercises: [{ date: '2026-11-21', activityType: 'Yoga', durationMinutes: 30 }],
+    cycles: [{ startDate: '2026-11-01', endDate: '2026-11-04', flowLevel: 'light' }],
+  }));
+  assert.equal(jsonRes.format, 'json');
+  assert.equal(jsonRes.exercises.length, 1);
+  assert.equal(jsonRes.cycles.length, 1);
+
+  // Health never penalizes productivity score
+  const beforeAnalytics = computeAnalyticsSummary(seed, '2020-01-01', '2030-12-31');
+  const withMissedMedsAndNoWorkout = {
+    ...seed,
+    medicationLogs: [
+      { id: 'ml-miss', medicationId: seed.medications[0].id, date: '2026-11-25', scheduledTime: '08:30', status: 'not_taken' as const, loggedAt: '2026-11-25T09:00:00Z', note: '', version: 1, updatedAt: '2026-11-25T09:00:00Z', deletedAt: null },
+    ],
+    exerciseLogs: [],
+  };
+  const afterAnalytics = computeAnalyticsSummary(withMissedMedsAndNoWorkout, '2020-01-01', '2030-12-31');
+  assert.equal(afterAnalytics.completionRate, beforeAnalytics.completionRate);
+  assert.equal(afterAnalytics.medicationAdherenceRate, 0);
+
+  // Legacy preferences without new UX fields parse with safe defaults
+  const legacySnapshot = structuredClone(seed) as unknown as Record<string, unknown>;
+  delete legacySnapshot.exerciseLogs;
+  delete legacySnapshot.menstrualCycles;
+  const legacyPrefs = { ...(legacySnapshot.preferences as Record<string, unknown>) };
+  delete legacyPrefs.densityMode;
+  delete legacyPrefs.plannerModules;
+  delete legacyPrefs.viewPreferences;
+  delete legacyPrefs.healthSettings;
+  legacySnapshot.preferences = legacyPrefs;
+  const reparsed = DaylineStoreSchema.parse(legacySnapshot);
+  assert.equal(reparsed.preferences.densityMode, 'compact');
+  assert.equal(reparsed.preferences.plannerModules[0].id, DEFAULT_PLANNER_MODULES[0].id);
+  assert.equal(reparsed.exerciseLogs.length, 0);
+  assert.equal(reparsed.menstrualCycles.length, 0);
+});
+
 

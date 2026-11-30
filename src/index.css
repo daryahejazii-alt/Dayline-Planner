@@ -118,3 +118,18 @@
 .pt-safe {
   padding-top: env(safe-area-inset-top);
 }
+
+[data-density='compact'] {
+  --dl-row-py: 0.5rem;
+  --dl-row-px: 0.75rem;
+  --dl-card-p: 1rem;
+  --dl-stack-gap: 0.375rem;
+}
+
+[data-density='comfortable'] {
+  --dl-row-py: 0.75rem;
+  --dl-row-px: 0.875rem;
+  --dl-card-p: 1.25rem;
+  --dl-stack-gap: 0.625rem;
+}
+

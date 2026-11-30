@@ -163,6 +163,7 @@ export const TagSectionSchema = z.enum([
   'budget',
   'classes',
   'medicine',
+  'health',
   'lists',
 ]);
 export type TagSection = z.infer<typeof TagSectionSchema>;
@@ -440,7 +441,7 @@ export type ReusableListItem = z.infer<typeof ReusableListItemSchema>;
 export const ReusableListSchema = z.object({
   id: z.string(),
   title: z.string().min(1),
-  kind: z.enum(['packing', 'shopping', 'checklist', 'custom']).default('checklist'),
+  kind: z.enum(['packing', 'shopping', 'checklist', 'templates', 'custom']).default('checklist'),
   icon: z.string().default('list'),
   color: z.string().default('#142D50'),
   items: z.array(ReusableListItemSchema).default([]),
@@ -450,6 +451,37 @@ export const ReusableListSchema = z.object({
   deletedAt: z.string().nullable().default(null),
 });
 export type ReusableList = z.infer<typeof ReusableListSchema>;
+
+// Health Module: Exercise Logs & Menstrual Cycle Logs (Non-Diagnostic Personal Tracking)
+export const ExerciseLogSchema = z.object({
+  id: z.string(),
+  date: z.string(), // YYYY-MM-DD
+  activityType: z.string().min(1),
+  durationMinutes: z.number().int().min(1).max(1440),
+  intensity: z.enum(['low', 'moderate', 'vigorous']).default('moderate'),
+  distanceKm: z.number().min(0).nullable().default(null),
+  calories: z.number().int().min(0).nullable().default(null),
+  notes: z.string().default(''),
+  source: z.enum(['manual', 'import', 'healthkit']).default('manual'),
+  version: z.number().int().default(1),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type ExerciseLog = z.infer<typeof ExerciseLogSchema>;
+
+export const MenstrualCycleLogSchema = z.object({
+  id: z.string(),
+  startDate: z.string(), // YYYY-MM-DD
+  endDate: z.string().nullable().default(null),
+  flowLevel: z.enum(['spotting', 'light', 'medium', 'heavy']).default('medium'),
+  symptoms: z.array(z.string()).default([]),
+  notes: z.string().default(''),
+  source: z.enum(['manual', 'import', 'healthkit']).default('manual'),
+  version: z.number().int().default(1),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type MenstrualCycleLog = z.infer<typeof MenstrualCycleLogSchema>;
 
 // Finance & Multi-Currency Budget Overhaul
 export const CurrencyCodeSchema = z.enum([
@@ -565,6 +597,70 @@ export type MoneyEntry = z.infer<typeof MoneyEntrySchema>;
 export const ThemeModeSchema = z.enum(['system', 'light', 'dark']).default('system');
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;
 
+export const DensityModeSchema = z.enum(['compact', 'comfortable']).default('compact');
+export type DensityMode = z.infer<typeof DensityModeSchema>;
+
+export const SwipeActionSchema = z.enum(['complete', 'tomorrow', 'archive', 'none']);
+export type SwipeAction = z.infer<typeof SwipeActionSchema>;
+
+export const CompletedVisibilitySchema = z.enum([
+  'hide_completed',
+  'show_all',
+  'completed_only',
+  'collapse_completed',
+]);
+export type CompletedVisibility = z.infer<typeof CompletedVisibilitySchema>;
+
+export const PlannerModuleConfigSchema = z.object({
+  id: z.string(),
+  visible: z.boolean().default(true),
+  order: z.number().int(),
+});
+export type PlannerModuleConfig = z.infer<typeof PlannerModuleConfigSchema>;
+
+export const DEFAULT_PLANNER_MODULES: PlannerModuleConfig[] = [
+  { id: 'master_planner', visible: true, order: 0 },
+  { id: 'projects', visible: true, order: 1 },
+  { id: 'goals', visible: true, order: 2 },
+  { id: 'finance', visible: true, order: 3 },
+  { id: 'focus', visible: true, order: 4 },
+  { id: 'health', visible: true, order: 5 },
+  { id: 'habits', visible: true, order: 6 },
+  { id: 'reviews', visible: true, order: 7 },
+  { id: 'seasons', visible: true, order: 8 },
+  { id: 'coach', visible: true, order: 9 },
+  { id: 'wontdo', visible: true, order: 10 },
+  { id: 'deadlines', visible: true, order: 11 },
+  { id: 'inbox', visible: true, order: 12 },
+  { id: 'lists', visible: true, order: 13 },
+  { id: 'templates', visible: true, order: 14 },
+];
+
+export const ViewPreferencesSchema = z.object({
+  masterPlannerMode: z.enum(['tree', 'period', 'overview']).default('tree'),
+  masterPlannerPeriodLevel: z.enum(['yearly', 'monthly', 'weekly']).default('monthly'),
+  expandedPlanIds: z.array(z.string()).default([]),
+  focusedPlanId: z.string().nullable().default(null),
+  calendarMode: z.enum(['day', 'threeDay', 'week', 'month', 'year', 'agenda', 'schedule']).default('month'),
+  analyticsTab: z.enum(['overview', 'productivity', 'projects', 'time', 'habits', 'health', 'finance']).default('overview'),
+  analyticsPreset: z.enum(['today', 'this_week', 'last_week', 'this_month', 'last_month', 'this_year', 'custom']).default('this_month'),
+  analyticsCustomStart: z.string().nullable().default(null),
+  analyticsCustomEnd: z.string().nullable().default(null),
+  completedVisibility: CompletedVisibilitySchema.default('show_all'),
+});
+export type ViewPreferences = z.infer<typeof ViewPreferencesSchema>;
+
+export const HealthSettingsSchema = z.object({
+  cycleTrackingEnabled: z.boolean().default(false),
+  averageCycleLengthDays: z.number().int().min(18).max(60).default(28),
+  averagePeriodLengthDays: z.number().int().min(1).max(14).default(5),
+  showCycleOnCalendar: z.boolean().default(true),
+  showCyclePredictions: z.boolean().default(true),
+  hideCycleDetailsPrivacy: z.boolean().default(false),
+  healthKitBridgeNoteSeen: z.boolean().default(false),
+});
+export type HealthSettings = z.infer<typeof HealthSettingsSchema>;
+
 export const DashboardModuleConfigSchema = z.object({
   id: z.string(),
   visible: z.boolean().default(true),
@@ -593,6 +689,10 @@ export const UserPreferencesSchema = z.object({
   displayName: z.string().default('Dayline Personal'),
   themeMode: ThemeModeSchema.default('system'),
   accentColor: z.string().default('#142D50'),
+  densityMode: DensityModeSchema.default('compact'),
+  swipeActionsEnabled: z.boolean().default(true),
+  swipeRightAction: SwipeActionSchema.default('complete'),
+  swipeLeftAction: SwipeActionSchema.default('tomorrow'),
   workStartHour: z.number().int().min(0).max(22).default(6),
   workEndHour: z.number().int().min(1).max(24).default(23),
   breakMinutesBetweenTasks: z.number().int().min(0).max(60).default(10),
@@ -605,6 +705,28 @@ export const UserPreferencesSchema = z.object({
   googleCalendarSelectedId: z.string().default('primary'),
   lastRolloverCheckedDate: z.string().nullable().default(null),
   dashboardModules: z.array(DashboardModuleConfigSchema).default(DEFAULT_DASHBOARD_MODULES),
+  plannerModules: z.array(PlannerModuleConfigSchema).default(DEFAULT_PLANNER_MODULES),
+  viewPreferences: ViewPreferencesSchema.default({
+    masterPlannerMode: 'tree',
+    masterPlannerPeriodLevel: 'monthly',
+    expandedPlanIds: [],
+    focusedPlanId: null,
+    calendarMode: 'month',
+    analyticsTab: 'overview',
+    analyticsPreset: 'this_month',
+    analyticsCustomStart: null,
+    analyticsCustomEnd: null,
+    completedVisibility: 'show_all',
+  }),
+  healthSettings: HealthSettingsSchema.default({
+    cycleTrackingEnabled: false,
+    averageCycleLengthDays: 28,
+    averagePeriodLengthDays: 5,
+    showCycleOnCalendar: true,
+    showCyclePredictions: true,
+    hideCycleDetailsPrivacy: false,
+    healthKitBridgeNoteSeen: false,
+  }),
 });
 export type UserPreferences = z.infer<typeof UserPreferencesSchema>;
 
@@ -693,6 +815,8 @@ export const DaylineStoreSchema = z.object({
   classExceptions: z.array(ClassExceptionSchema).default([]),
   medications: z.array(MedicationSchema).default([]),
   medicationLogs: z.array(MedicationLogSchema).default([]),
+  exerciseLogs: z.array(ExerciseLogSchema).default([]),
+  menstrualCycles: z.array(MenstrualCycleLogSchema).default([]),
   reusableLists: z.array(ReusableListSchema).default([]),
   moneySettings: MoneySettingsSchema,
   moneyEntries: z.array(MoneyEntrySchema),

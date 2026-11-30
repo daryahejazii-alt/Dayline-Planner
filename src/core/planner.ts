@@ -4,12 +4,15 @@ import type {
   ClassSchedule,
   CurrencyCode,
   DaylineStore,
+  ExerciseLog,
   FinancialAccount,
   FocusSession,
   Habit,
   HabitLog,
+  HealthSettings,
   Medication,
   MedicationLog,
+  MenstrualCycleLog,
   MoneyEntry,
   MoneySettings,
   Plan,
@@ -1208,6 +1211,304 @@ export function projectMedicationDosesForDate(
   return out.sort((a, b) => a.scheduledTime.localeCompare(b.scheduledTime));
 }
 
+// ---------- Task Duration Rollups ----------
+
+export interface TaskDurationRollup {
+  baseEstimatedMinutes: number;
+  subtaskEstimatedMinutes: number;
+  totalEstimatedMinutes: number;
+  actualMinutes: number;
+  remainingMinutes: number;
+}
+
+export function computeTaskDurationRollup(task: Task, subtasks: Subtask[]): TaskDurationRollup {
+  const activeSubs = subtasks.filter((s) => s.taskId === task.id && !s.deletedAt);
+  const subtaskEstimatedMinutes = activeSubs.reduce((acc, s) => acc + Math.max(0, s.estimatedMinutes || 0), 0);
+  const remainingSubtaskMinutes = activeSubs
+    .filter((s) => !s.done)
+    .reduce((acc, s) => acc + Math.max(0, s.estimatedMinutes || 0), 0);
+  const baseEstimatedMinutes = Math.max(0, task.estimatedMinutes || 0);
+  const totalEstimatedMinutes = subtaskEstimatedMinutes > 0 ? Math.max(baseEstimatedMinutes, subtaskEstimatedMinutes) : baseEstimatedMinutes;
+  const actualMinutes = Math.max(0, task.actualMinutes || 0);
+  const remainingMinutes =
+    task.status === 'done' || task.status === 'wont_do'
+      ? 0
+      : subtaskEstimatedMinutes > 0
+        ? Math.max(0, remainingSubtaskMinutes - actualMinutes)
+        : Math.max(0, totalEstimatedMinutes - actualMinutes);
+  return {
+    baseEstimatedMinutes,
+    subtaskEstimatedMinutes,
+    totalEstimatedMinutes,
+    actualMinutes,
+    remainingMinutes,
+  };
+}
+
+// ---------- Menstrual Cycle Prediction & Calendar Mapping ----------
+
+export interface CycleWindowPrediction {
+  recordedPeriodDates: Set<string>;
+  predictedPeriodDates: Set<string>;
+  nextPredictedStart: string | null;
+  nextPredictedEnd: string | null;
+  effectiveCycleLengthDays: number;
+  effectivePeriodLengthDays: number;
+  currentCycleDay: number | null;
+}
+
+export function predictMenstrualCycleWindows(
+  cycles: MenstrualCycleLog[],
+  settings: Pick<HealthSettings, 'cycleTrackingEnabled' | 'averageCycleLengthDays' | 'averagePeriodLengthDays' | 'showCyclePredictions'>,
+  horizonStartIso: string,
+  horizonEndIso: string,
+  todayIsoStr?: string
+): CycleWindowPrediction {
+  const recordedPeriodDates = new Set<string>();
+  const predictedPeriodDates = new Set<string>();
+
+  const activeCycles = cycles
+    .filter((c) => !c.deletedAt && /^\d{4}-\d{2}-\d{2}$/.test(c.startDate))
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
+
+  if (!settings.cycleTrackingEnabled || activeCycles.length === 0) {
+    return {
+      recordedPeriodDates,
+      predictedPeriodDates,
+      nextPredictedStart: null,
+      nextPredictedEnd: null,
+      effectiveCycleLengthDays: settings.averageCycleLengthDays,
+      effectivePeriodLengthDays: settings.averagePeriodLengthDays,
+      currentCycleDay: null,
+    };
+  }
+
+  // Record historical logged period days exactly as entered (never alter past logs)
+  const observedPeriodLengths: number[] = [];
+  for (const c of activeCycles) {
+    const end = c.endDate && /^\d{4}-\d{2}-\d{2}$/.test(c.endDate) && c.endDate >= c.startDate
+      ? c.endDate
+      : addDaysIso(c.startDate, Math.max(0, settings.averagePeriodLengthDays - 1));
+    const span = Math.max(1, Math.min(14, diffDaysIso(c.startDate, end) + 1));
+    if (c.endDate && c.endDate >= c.startDate) {
+      observedPeriodLengths.push(span);
+    }
+    for (let i = 0; i < span; i++) {
+      const d = addDaysIso(c.startDate, i);
+      if (d >= horizonStartIso && d <= horizonEndIso) {
+        recordedPeriodDates.add(d);
+      }
+    }
+  }
+
+  // Average observed cycle lengths (clamped 18..60 days)
+  const observedCycleGaps: number[] = [];
+  for (let i = 1; i < activeCycles.length; i++) {
+    const gap = diffDaysIso(activeCycles[i - 1].startDate, activeCycles[i].startDate);
+    if (gap >= 18 && gap <= 60) observedCycleGaps.push(gap);
+  }
+  const effectiveCycleLengthDays =
+    observedCycleGaps.length > 0
+      ? Math.round(observedCycleGaps.reduce((a, b) => a + b, 0) / observedCycleGaps.length)
+      : settings.averageCycleLengthDays;
+  const effectivePeriodLengthDays =
+    observedPeriodLengths.length > 0
+      ? Math.round(observedPeriodLengths.reduce((a, b) => a + b, 0) / observedPeriodLengths.length)
+      : settings.averagePeriodLengthDays;
+
+  const latest = activeCycles[activeCycles.length - 1];
+  const nextPredictedStart = addDaysIso(latest.startDate, effectiveCycleLengthDays);
+  const nextPredictedEnd = addDaysIso(nextPredictedStart, Math.max(0, effectivePeriodLengthDays - 1));
+
+  if (settings.showCyclePredictions) {
+    // Project up to 4 future cycles inside the requested calendar horizon
+    for (let cycleOffset = 1; cycleOffset <= 4; cycleOffset++) {
+      const pStart = addDaysIso(latest.startDate, effectiveCycleLengthDays * cycleOffset);
+      if (pStart > horizonEndIso) break;
+      for (let dIdx = 0; dIdx < effectivePeriodLengthDays; dIdx++) {
+        const d = addDaysIso(pStart, dIdx);
+        if (d >= horizonStartIso && d <= horizonEndIso && !recordedPeriodDates.has(d)) {
+          predictedPeriodDates.add(d);
+        }
+      }
+    }
+  }
+
+  let currentCycleDay: number | null = null;
+  if (todayIsoStr && todayIsoStr >= latest.startDate) {
+    const diff = diffDaysIso(latest.startDate, todayIsoStr) + 1;
+    if (diff >= 1 && diff <= Math.max(60, effectiveCycleLengthDays + 14)) {
+      currentCycleDay = diff;
+    }
+  }
+
+  return {
+    recordedPeriodDates,
+    predictedPeriodDates,
+    nextPredictedStart,
+    nextPredictedEnd,
+    effectiveCycleLengthDays,
+    effectivePeriodLengthDays,
+    currentCycleDay,
+  };
+}
+
+// ---------- Manual Health Import (JSON & CSV) ----------
+
+export interface ParsedHealthImportResult {
+  format: 'json' | 'csv' | 'invalid';
+  exercises: Array<Omit<ExerciseLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>>;
+  cycles: Array<Omit<MenstrualCycleLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>>;
+  skipped: number;
+  error?: string;
+}
+
+export function parseManualHealthImport(rawText: string): ParsedHealthImportResult {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return { format: 'invalid', exercises: [], cycles: [], skipped: 0, error: 'Empty input' };
+  }
+
+  const exercises: ParsedHealthImportResult['exercises'] = [];
+  const cycles: ParsedHealthImportResult['cycles'] = [];
+  let skipped = 0;
+
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      const pushObj = (rec: Record<string, unknown>) => {
+        const typeStr = String(rec.recordType ?? rec.type ?? '').toLowerCase();
+        if (typeStr === 'cycle' || typeStr === 'menstrual' || (typeof rec.startDate === 'string' && !rec.activityType)) {
+          const startDate = String(rec.startDate ?? rec.date ?? '').slice(0, 10);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+            skipped += 1;
+            return;
+          }
+          const rawEnd = typeof rec.endDate === 'string' ? rec.endDate.slice(0, 10) : null;
+          const flowRaw = String(rec.flowLevel ?? 'medium').toLowerCase();
+          const flowLevel: MenstrualCycleLog['flowLevel'] =
+            flowRaw === 'spotting' || flowRaw === 'light' || flowRaw === 'medium' || flowRaw === 'heavy'
+              ? flowRaw
+              : 'medium';
+          cycles.push({
+            startDate,
+            endDate: rawEnd && /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : null,
+            flowLevel,
+            symptoms: Array.isArray(rec.symptoms) ? rec.symptoms.map(String) : [],
+            notes: typeof rec.notes === 'string' ? rec.notes : '',
+            source: 'import',
+          });
+          return;
+        }
+        const date = String(rec.date ?? rec.startDate ?? '').slice(0, 10);
+        const activityType = String(rec.activityType ?? rec.activity ?? rec.workoutType ?? '').trim();
+        const dur = Number(rec.durationMinutes ?? rec.duration ?? 0);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !activityType || !Number.isFinite(dur) || dur <= 0) {
+          skipped += 1;
+          return;
+        }
+        const intRaw = String(rec.intensity ?? 'moderate').toLowerCase();
+        const intensity: ExerciseLog['intensity'] =
+          intRaw === 'low' || intRaw === 'moderate' || intRaw === 'vigorous' ? intRaw : 'moderate';
+        exercises.push({
+          date,
+          activityType,
+          durationMinutes: Math.min(1440, Math.round(dur)),
+          intensity,
+          distanceKm: typeof rec.distanceKm === 'number' && rec.distanceKm >= 0 ? rec.distanceKm : null,
+          calories: typeof rec.calories === 'number' && rec.calories >= 0 ? Math.round(rec.calories) : null,
+          notes: typeof rec.notes === 'string' ? rec.notes : '',
+          source: 'import',
+        });
+      };
+
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item === 'object') pushObj(item as Record<string, unknown>);
+          else skipped += 1;
+        }
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        if (Array.isArray(obj.exercises) || Array.isArray(obj.workouts) || Array.isArray(obj.cycles)) {
+          for (const item of [...(Array.isArray(obj.exercises) ? obj.exercises : []), ...(Array.isArray(obj.workouts) ? obj.workouts : [])]) {
+            if (item && typeof item === 'object') pushObj(item as Record<string, unknown>);
+          }
+          for (const item of Array.isArray(obj.cycles) ? obj.cycles : []) {
+            if (item && typeof item === 'object') pushObj({ ...(item as Record<string, unknown>), recordType: 'cycle' });
+          }
+        } else {
+          pushObj(obj);
+        }
+      }
+      return { format: 'json', exercises, cycles, skipped };
+    } catch {
+      return { format: 'invalid', exercises: [], cycles: [], skipped: 0, error: 'Invalid JSON syntax' };
+    }
+  }
+
+  // CSV parsing: header row supported (date,activity,durationMinutes,intensity,distanceKm,calories,notes)
+  // or cycle CSV (startDate,endDate,flowLevel,notes)
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) {
+    return { format: 'invalid', exercises: [], cycles: [], skipped: 0, error: 'No CSV rows' };
+  }
+  const splitCsv = (line: string) => line.split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+  const firstCols = splitCsv(lines[0]).map((c) => c.toLowerCase());
+  const hasHeader = firstCols.some((c) => ['date', 'startdate', 'activity', 'activitytype', 'duration', 'durationminutes', 'flowlevel'].includes(c));
+  const dataLines = hasHeader ? lines.slice(1) : lines;
+  const isCycleCsv = hasHeader && (firstCols.includes('flowlevel') || firstCols.includes('startdate'));
+
+  for (const line of dataLines) {
+    const cols = splitCsv(line);
+    if (isCycleCsv || (cols.length >= 3 && ['spotting', 'light', 'medium', 'heavy'].includes((cols[2] || '').toLowerCase()))) {
+      const startDate = (cols[0] || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+        skipped += 1;
+        continue;
+      }
+      const endDate = (cols[1] || '').slice(0, 10);
+      const flowRaw = (cols[2] || 'medium').toLowerCase();
+      const flowLevel: MenstrualCycleLog['flowLevel'] =
+        flowRaw === 'spotting' || flowRaw === 'light' || flowRaw === 'medium' || flowRaw === 'heavy'
+          ? flowRaw
+          : 'medium';
+      cycles.push({
+        startDate,
+        endDate: /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : null,
+        flowLevel,
+        symptoms: [],
+        notes: cols[3] || '',
+        source: 'import',
+      });
+    } else {
+      const date = (cols[0] || '').slice(0, 10);
+      const activityType = cols[1] || '';
+      const dur = Number(cols[2] || 0);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !activityType || !Number.isFinite(dur) || dur <= 0) {
+        skipped += 1;
+        continue;
+      }
+      const intRaw = (cols[3] || 'moderate').toLowerCase();
+      const intensity: ExerciseLog['intensity'] =
+        intRaw === 'low' || intRaw === 'moderate' || intRaw === 'vigorous' ? intRaw : 'moderate';
+      const dist = cols[4] ? Number(cols[4]) : NaN;
+      const cals = cols[5] ? Number(cols[5]) : NaN;
+      exercises.push({
+        date,
+        activityType,
+        durationMinutes: Math.min(1440, Math.round(dur)),
+        intensity,
+        distanceKm: Number.isFinite(dist) && dist >= 0 ? dist : null,
+        calories: Number.isFinite(cals) && cals >= 0 ? Math.round(cals) : null,
+        notes: cols[6] || '',
+        source: 'import',
+      });
+    }
+  }
+
+  return { format: 'csv', exercises, cycles, skipped };
+}
+
 // ---------- Personal Analytics Aggregator ----------
 
 export interface AnalyticsPeriodSummary {
@@ -1227,6 +1528,27 @@ export interface AnalyticsPeriodSummary {
   medicationAdherenceRate: number;
   medicationTakenCount: number;
   medicationTotalLogged: number;
+  healthSummary: {
+    exerciseMinutes: number;
+    exerciseSessions: number;
+    cycleLogsCount: number;
+  };
+  financeSummary: {
+    reportingCurrency: CurrencyCode;
+    totalIncome: number;
+    totalExpenses: number;
+    netBalance: number;
+    savingsRate: number;
+  };
+  habitsSummary: {
+    activeHabitsCount: number;
+    completionsInPeriod: number;
+    averageRate: number;
+  };
+  projectsSummary: {
+    activeCount: number;
+    completedCount: number;
+  };
 }
 
 export function computeAnalyticsSummary(
@@ -1234,7 +1556,7 @@ export function computeAnalyticsSummary(
   startIso: string,
   endIso: string
 ): AnalyticsPeriodSummary {
-  const validTasks = store.tasks.filter((t) => !t.deletedAt);
+  const validTasks = store.tasks.filter((t) => !t.deletedAt && !t.archivedAt);
   const periodTasks = validTasks.filter(
     (t) => t.scheduledDate && t.scheduledDate >= startIso && t.scheduledDate <= endIso
   );
@@ -1253,9 +1575,10 @@ export function computeAnalyticsSummary(
   );
   const focusMinutes = validFocus.reduce((s, f) => s + f.durationMinutes, 0);
 
-  const days = Math.max(0, Math.min(92, diffDaysIso(startIso, endIso)));
+  const days = Math.max(0, Math.min(366, diffDaysIso(startIso, endIso)));
   const dailySeries: Array<{ date: string; completed: number; focusMinutes: number }> = [];
-  for (let i = 0; i <= days; i++) {
+  const sampleDays = Math.min(days, 92);
+  for (let i = 0; i <= sampleDays; i++) {
     const d = addDaysIso(startIso, i);
     const doneDay = periodTasks.filter((t) => t.scheduledDate === d && t.status === 'done').length;
     const focDay = validFocus
@@ -1304,6 +1627,47 @@ export function computeAnalyticsSummary(
   const medicationAdherenceRate =
     medicationTotalLogged > 0 ? Math.round((medicationTakenCount / medicationTotalLogged) * 100) : 100;
 
+  // Health metrics computed independently so Health records never penalize Productivity scores
+  const periodExercises = (store.exerciseLogs ?? []).filter(
+    (ex) => !ex.deletedAt && ex.date >= startIso && ex.date <= endIso
+  );
+  const exerciseMinutes = periodExercises.reduce((s, ex) => s + ex.durationMinutes, 0);
+  const cycleLogsCount = (store.menstrualCycles ?? []).filter(
+    (cy) => !cy.deletedAt && cy.startDate >= startIso && cy.startDate <= endIso
+  ).length;
+
+  // Finance period summary
+  const reportingCurrency = store.moneySettings.reportingCurrency ?? store.moneySettings.currency;
+  const rates = store.moneySettings.exchangeRates;
+  const periodMoney = store.moneyEntries.filter(
+    (m) => !m.deletedAt && m.confirmed !== false && m.kind !== 'scheduled' && m.kind !== 'transfer' && m.date >= startIso && m.date <= endIso
+  );
+  let totalIncome = 0;
+  let totalExpenses = 0;
+  for (const m of periodMoney) {
+    const converted = convertCurrencyAmount(m.amount, m.currency ?? store.moneySettings.currency, reportingCurrency, rates);
+    if (m.kind === 'income') totalIncome += converted;
+    else totalExpenses += converted;
+  }
+  const netBalance = totalIncome - totalExpenses;
+  const savingsRate = totalIncome > 0 ? Math.round(((totalIncome - totalExpenses) / totalIncome) * 100) : 0;
+
+  // Habits summary
+  const activeHabits = store.habits.filter((h) => !h.deletedAt && !h.archivedAt);
+  const completionsInPeriod = store.habitLogs.filter(
+    (l) => !l.deletedAt && l.completed && !l.isRestDay && l.date >= startIso && l.date <= endIso
+  ).length;
+  const avgHabitRate =
+    activeHabits.length > 0
+      ? Math.round(
+          activeHabits.reduce((sum, h) => sum + computeHabitStats(h, store.habitLogs, endIso).completionRate30Days, 0) /
+            activeHabits.length
+        )
+      : 0;
+
+  const activeProjectsCount = store.projects.filter((p) => !p.deletedAt && p.status === 'active').length;
+  const completedProjectsCount = store.projects.filter((p) => !p.deletedAt && p.status === 'completed').length;
+
   return {
     startIso,
     endIso,
@@ -1321,7 +1685,29 @@ export function computeAnalyticsSummary(
     medicationAdherenceRate,
     medicationTakenCount,
     medicationTotalLogged,
+    healthSummary: {
+      exerciseMinutes,
+      exerciseSessions: periodExercises.length,
+      cycleLogsCount,
+    },
+    financeSummary: {
+      reportingCurrency,
+      totalIncome: Math.round(totalIncome * 100) / 100,
+      totalExpenses: Math.round(totalExpenses * 100) / 100,
+      netBalance: Math.round(netBalance * 100) / 100,
+      savingsRate,
+    },
+    habitsSummary: {
+      activeHabitsCount: activeHabits.length,
+      completionsInPeriod,
+      averageRate: avgHabitRate,
+    },
+    projectsSummary: {
+      activeCount: activeProjectsCount,
+      completedCount: completedProjectsCount,
+    },
   };
 }
+
 
 

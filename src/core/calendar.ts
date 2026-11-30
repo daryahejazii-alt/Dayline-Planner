@@ -127,6 +127,25 @@ export function formatDigits(input: string | number, style: 'persian' | 'latin' 
   return str.replace(/\d/g, (d) => PERSIAN_DIGITS[Number(d)] ?? d);
 }
 
+export function formatMinutesLabel(
+  totalMinutes: number,
+  digitStyle: 'persian' | 'latin' = 'latin',
+  lang: AppLanguage = 'en'
+): string {
+  const safe = Math.max(0, Math.round(Number.isFinite(totalMinutes) ? totalMinutes : 0));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (h === 0) {
+    return `${formatDigits(m, digitStyle)}${lang === 'fa' ? ' دقیقه' : 'm'}`;
+  }
+  if (m === 0) {
+    return `${formatDigits(h, digitStyle)}${lang === 'fa' ? ' ساعت' : 'h'}`;
+  }
+  return lang === 'fa'
+    ? `${formatDigits(h, digitStyle)}س ${formatDigits(m, digitStyle)}د`
+    : `${formatDigits(h, digitStyle)}h ${formatDigits(m, digitStyle)}m`;
+}
+
 export function isGregorianLeap(gy: number): boolean {
   return (gy % 4 === 0 && gy % 100 !== 0) || gy % 400 === 0;
 }

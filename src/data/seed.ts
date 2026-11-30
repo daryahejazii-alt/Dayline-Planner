@@ -1,6 +1,6 @@
 import { addDaysIso, todayIso } from '../core/calendar';
 import { DEFAULT_BUDGET_CATEGORIES, getMonthBoundsIso } from '../core/planner';
-import { DEFAULT_DASHBOARD_MODULES, type DaylineStore } from '../schema/dayline';
+import { DEFAULT_DASHBOARD_MODULES, DEFAULT_PLANNER_MODULES, type DaylineStore } from '../schema/dayline';
 
 export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineStore {
   const today = todayIso();
@@ -30,6 +30,10 @@ export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineSto
       displayName: 'Dayline Personal',
       themeMode: 'system',
       accentColor: '#142D50',
+      densityMode: 'compact',
+      swipeActionsEnabled: true,
+      swipeRightAction: 'complete',
+      swipeLeftAction: 'tomorrow',
       workStartHour: 6,
       workEndHour: 23,
       breakMinutesBetweenTasks: 10,
@@ -42,6 +46,28 @@ export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineSto
       googleCalendarSelectedId: 'primary',
       lastRolloverCheckedDate: today,
       dashboardModules: DEFAULT_DASHBOARD_MODULES,
+      plannerModules: DEFAULT_PLANNER_MODULES,
+      viewPreferences: {
+        masterPlannerMode: 'tree',
+        masterPlannerPeriodLevel: 'monthly',
+        expandedPlanIds: [],
+        focusedPlanId: null,
+        calendarMode: 'month',
+        analyticsTab: 'overview',
+        analyticsPreset: 'this_month',
+        analyticsCustomStart: null,
+        analyticsCustomEnd: null,
+        completedVisibility: 'show_all',
+      },
+      healthSettings: {
+        cycleTrackingEnabled: false,
+        averageCycleLengthDays: 28,
+        averagePeriodLengthDays: 5,
+        showCycleOnCalendar: true,
+        showCyclePredictions: true,
+        hideCycleDetailsPrivacy: false,
+        healthKitBridgeNoteSeen: false,
+      },
     },
     lifeAreas: [
       { id: 'area-career', title: 'Work & Product', color: '#142D50', version: 1, updatedAt: nowIso, deletedAt: null },
@@ -614,6 +640,23 @@ export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineSto
       },
     ],
     medicationLogs: [],
+    exerciseLogs: [
+      {
+        id: 'ex-walk-1',
+        date: yesterday,
+        activityType: 'Evening Walk',
+        durationMinutes: 35,
+        intensity: 'moderate',
+        distanceKm: 2.8,
+        calories: 145,
+        notes: 'Steady pace around the neighborhood park.',
+        source: 'manual',
+        version: 1,
+        updatedAt: nowIso,
+        deletedAt: null,
+      },
+    ],
+    menstrualCycles: [],
     reusableLists: [
       {
         id: 'list-travel',
