@@ -9,12 +9,15 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Edit3,
+  GripVertical,
   Link2,
   Lock,
   MoreHorizontal,
   Plus,
   Star,
+  StickyNote,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,6 +26,8 @@ import { useDayline } from '../../state/DaylineContext';
 import { addDaysIso, formatDateLabel, formatDigits, todayIso } from '../../core/calendar';
 import { computeSubtaskProgress, isTaskBlockedByDependencies, isTaskOverdue } from '../../core/planner';
 import { getTranslations } from '../../i18n/translations';
+import { PriorityFlag } from './PriorityFlag';
+import { SwipeableActionRow, type SwipeMoreAction } from './SwipeableActionRow';
 
 interface TaskRowProps {
   task: Task;
@@ -32,6 +37,11 @@ interface TaskRowProps {
   selected?: boolean;
   onToggleSelect?: (taskId: string) => void;
   onLongPress?: (taskId: string) => void;
+  draggableRow?: boolean;
+  isDragTarget?: boolean;
+  onDragStartRow?: (taskId: string) => void;
+  onDragOverRow?: (e: React.DragEvent, taskId: string) => void;
+  onDropRow?: (taskId: string) => void;
 }
 
 export const TaskRow: React.FC<TaskRowProps> = ({
@@ -42,6 +52,11 @@ export const TaskRow: React.FC<TaskRowProps> = ({
   selected = false,
   onToggleSelect,
   onLongPress,
+  draggableRow = false,
+  isDragTarget = false,
+  onDragStartRow,
+  onDragOverRow,
+  onDropRow,
 }) => {
   const {
     store,
@@ -52,6 +67,7 @@ export const TaskRow: React.FC<TaskRowProps> = ({
     toggleSubtask,
     updateSubtask,
     addSubtask,
+    duplicateTask,
     archiveTask,
     softDeleteTask,
   } = useDayline();
@@ -64,12 +80,9 @@ export const TaskRow: React.FC<TaskRowProps> = ({
   const [editMinutes, setEditMinutes] = useState(task.estimatedMinutes);
   const [editPriority, setEditPriority] = useState<Priority>(task.priority);
   const [quickSubTitle, setQuickSubTitle] = useState('');
-  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const longPressTimerRef = useRef<number | null>(null);
   const longPressFiredRef = useRef(false);
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     setEditTitle(task.title);
@@ -119,17 +132,20 @@ export const TaskRow: React.FC<TaskRowProps> = ({
     high: t.priorityHigh,
     medium: t.priorityMedium,
     low: t.priorityLow,
+    none: t.priorityNone,
   };
 
   const metaParts: Array<{ text: string; danger?: boolean; primary?: boolean }> = [];
   if (task.kind === 'appointment') {
     metaParts.push({ text: t.appointmentTag, primary: true });
+  } else if (task.kind === 'note') {
+    metaParts.push({ text: t.noteTag, primary: true });
   }
   if (task.startTime) {
     const timeText = task.endTime ? `${task.startTime}–${task.endTime}` : task.startTime;
     metaParts.push({ text: formatDigits(timeText, preferences.digitStyle) });
   }
-  if (task.estimatedMinutes > 0) {
+  if (task.estimatedMinutes > 0 && task.kind !== 'note') {
     metaParts.push({ text: `${formatDigits(task.estimatedMinutes, preferences.digitStyle)} ${t.minUnit}` });
   }
   if (project) {
@@ -146,9 +162,6 @@ export const TaskRow: React.FC<TaskRowProps> = ({
       )}`,
       danger: task.isHardDeadline && overdue,
     });
-  }
-  if (task.priority === 'urgent' || task.priority === 'high') {
-    metaParts.push({ text: `${t.priorityPrefix}: ${priorityLabels[task.priority]}` });
   }
   if (depState.blocked) {
     metaParts.push({ text: `${t.blockedTag}: ${depState.blockerTitles[0]}`, danger: true });
@@ -181,13 +194,6 @@ export const TaskRow: React.FC<TaskRowProps> = ({
     }
   };
 
-  const clearLongPress = () => {
-    if (longPressTimerRef.current) {
-      window.clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-  };
-
   const saveInlineEdit = () => {
     if (editTitle.trim()) {
       updateTask(task.id, {
@@ -201,66 +207,130 @@ export const TaskRow: React.FC<TaskRowProps> = ({
     setInlineEditing(false);
   };
 
+  const swipeMoreActions: SwipeMoreAction[] = [
+    {
+      id: 'duplicate',
+      label: isFa ? 'کپی (Duplicate)' : 'Duplicate',
+      icon: <Copy className="w-3.5 h-3.5" />,
+      onSelect: () => duplicateTask(task.id),
+    },
+    {
+      id: 'inline_edit',
+      label: isFa ? 'ویرایش سریع درجا' : 'Edit Inline',
+      icon: <Edit3 className="w-3.5 h-3.5" />,
+      onSelect: () => setInlineEditing(true),
+    },
+    {
+      id: 'today',
+      label: isFa ? 'زمان‌بندی برای امروز' : 'Move to Today',
+      icon: <CalendarPlus className="w-3.5 h-3.5" />,
+      onSelect: () => updateTask(task.id, { scheduledDate: today, bucket: 'active' }),
+    },
+    {
+      id: 'tomorrow',
+      label: isFa ? 'انتقال به فردا' : 'Move to Tomorrow',
+      icon: <CalendarClock className="w-3.5 h-3.5" />,
+      onSelect: () => updateTask(task.id, { scheduledDate: addDaysIso(today, 1), bucket: 'active' }),
+    },
+    {
+      id: 'wont_do',
+      label: isWontDo
+        ? isFa
+          ? 'بازگردانی از انجام نمی‌شود'
+          : "Restore from Won't Do"
+        : isFa
+          ? 'انجام نمی‌شود'
+          : "Won't Do",
+      icon: <Ban className="w-3.5 h-3.5" />,
+      onSelect: () => setTaskStatus(task.id, isWontDo ? 'pending' : 'wont_do'),
+    },
+    {
+      id: 'archive',
+      label: isFa ? 'بایگانی' : 'Archive',
+      icon: <Archive className="w-3.5 h-3.5" />,
+      onSelect: () => archiveTask(task.id),
+    },
+  ];
+
+  const surfaceStateClass = isDone
+    ? 'border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] opacity-80'
+    : isWontDo
+      ? 'border-[var(--dl-border-soft)] bg-[var(--dl-surface-muted)] opacity-75'
+      : overdue
+        ? 'border-[#E6BFB8] dark:border-[#63322B] bg-[#FFFDFC] dark:bg-[#1E151B]'
+        : 'border-[var(--dl-border)] bg-[var(--dl-surface)] hover:border-[var(--dl-primary)]';
+
+  const leftSwipeEnabled = preferences.swipeActionsEnabled && !inlineEditing && preferences.swipeLeftAction !== 'none';
+
   return (
-    <div
-      data-testid={`task-row-${task.id}`}
-      onPointerDown={(e) => {
-        if (e.button !== 0 || inlineEditing) return;
-        const targetEl = e.target as HTMLElement;
-        if (targetEl.closest('button,input,select,a')) return;
-        longPressFiredRef.current = false;
-        longPressTimerRef.current = window.setTimeout(() => {
-          longPressFiredRef.current = true;
-          if (onLongPress) onLongPress(task.id);
-          else if (onToggleSelect) onToggleSelect(task.id);
-        }, 480);
-      }}
-      onPointerUp={clearLongPress}
-      onPointerCancel={clearLongPress}
-      onTouchStart={(e) => {
-        if (!preferences.swipeActionsEnabled || inlineEditing || e.touches.length !== 1) return;
-        touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-      }}
-      onTouchMove={(e) => {
-        if (!touchStartRef.current || !preferences.swipeActionsEnabled || e.touches.length !== 1) return;
-        const dx = e.touches[0].clientX - touchStartRef.current.x;
-        const dy = e.touches[0].clientY - touchStartRef.current.y;
-        if (Math.abs(dy) > 28) {
-          clearLongPress();
-          return;
-        }
-        if (Math.abs(dx) > 14) {
-          clearLongPress();
-          setSwipeOffsetX(Math.max(-96, Math.min(96, dx)));
-        }
-      }}
-      onTouchEnd={() => {
-        clearLongPress();
-        if (Math.abs(swipeOffsetX) >= 68 && preferences.swipeActionsEnabled) {
-          if (swipeOffsetX > 0 && preferences.swipeRightAction !== 'none') {
-            executeSwipeAction(preferences.swipeRightAction);
-          } else if (swipeOffsetX < 0 && preferences.swipeLeftAction !== 'none') {
-            executeSwipeAction(preferences.swipeLeftAction);
-          }
-        }
-        setSwipeOffsetX(0);
-        touchStartRef.current = null;
-      }}
-      style={swipeOffsetX !== 0 ? { transform: `translateX(${swipeOffsetX}px)` } : undefined}
-      className={`group relative rounded-xl border transition-all ${
-        isCompactDensity ? 'px-3 py-1.5' : 'px-3.5 py-2.5'
-      } ${
-        isDone
-          ? 'border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] opacity-80'
-          : isWontDo
-            ? 'border-[var(--dl-border-soft)] bg-[var(--dl-surface-muted)] opacity-75'
-            : overdue
-              ? 'border-[#E6BFB8] dark:border-[#63322B] bg-[#FFFDFC] dark:bg-[#1E151B]'
-              : 'border-[var(--dl-border)] bg-[var(--dl-surface)] hover:border-[var(--dl-primary)]'
+    <SwipeableActionRow
+      testId={`task-row-${task.id}`}
+      itemLabel={task.title}
+      enabled={preferences.swipeActionsEnabled && !inlineEditing}
+      onEdit={leftSwipeEnabled ? () => openDetail({ kind: 'task', id: task.id }) : undefined}
+      onDelete={leftSwipeEnabled ? () => softDeleteTask(task.id) : undefined}
+      moreActions={leftSwipeEnabled ? swipeMoreActions : []}
+      onSwipeRight={
+        preferences.swipeActionsEnabled && preferences.swipeRightAction !== 'none'
+          ? () => executeSwipeAction(preferences.swipeRightAction)
+          : undefined
+      }
+      swipeRightLabel={
+        preferences.swipeRightAction === 'complete'
+          ? isDone
+            ? isFa ? 'بازگشت' : 'Undo'
+            : isFa ? 'انجام شد' : 'Done'
+          : preferences.swipeRightAction === 'tomorrow'
+            ? isFa ? 'فردا' : 'Tomorrow'
+            : isFa ? 'بایگانی' : 'Archive'
+      }
+      onLongPress={
+        onLongPress || onToggleSelect
+          ? () => {
+              longPressFiredRef.current = true;
+              if (onLongPress) onLongPress(task.id);
+              else if (onToggleSelect) onToggleSelect(task.id);
+              window.setTimeout(() => {
+                longPressFiredRef.current = false;
+              }, 250);
+            }
+          : undefined
+      }
+      className="group"
+      surfaceClassName={`border transition-colors ${isCompactDensity ? 'px-3 py-1.5' : 'px-3.5 py-2.5'} ${surfaceStateClass} ${
+        isDragTarget ? 'ring-2 ring-[var(--dl-secondary)] border-[var(--dl-secondary)]' : ''
       }`}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+      <div
+        className="flex items-start justify-between gap-2"
+        draggable={draggableRow && !inlineEditing}
+        onDragStart={(e) => {
+          if (!draggableRow || inlineEditing) return;
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', task.id);
+          onDragStartRow?.(task.id);
+        }}
+        onDragOver={(e) => {
+          if (!draggableRow) return;
+          e.preventDefault();
+          onDragOverRow?.(e, task.id);
+        }}
+        onDrop={(e) => {
+          if (!draggableRow) return;
+          e.preventDefault();
+          onDropRow?.(task.id);
+        }}
+      >
+        <div className="flex items-start gap-2 min-w-0 flex-1">
+          {draggableRow && (
+            <span
+              title={t.dragReorderAria(task.title)}
+              aria-label={t.dragReorderAria(task.title)}
+              className="mt-1 hidden sm:inline-flex text-[var(--dl-ink-subtle)] hover:text-[var(--dl-ink)] cursor-grab active:cursor-grabbing shrink-0"
+            >
+              <GripVertical className="w-3.5 h-3.5" />
+            </span>
+          )}
           {selectionMode && onToggleSelect && (
             <input
               type="checkbox"
@@ -339,6 +409,7 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                     onChange={(e) => setEditPriority(e.target.value as Priority)}
                     className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2 py-1 text-xs"
                   >
+                    <option value="none">{priorityLabels.none}</option>
                     <option value="low">{t.priorityLow}</option>
                     <option value="medium">{t.priorityMedium}</option>
                     <option value="high">{t.priorityHigh}</option>
@@ -371,7 +442,7 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                       e.stopPropagation();
                       if (!longPressFiredRef.current) openDetail({ kind: 'task', id: task.id });
                     }}
-                    className={`text-start text-sm font-medium leading-snug hover:text-[var(--dl-primary-text)] transition-colors focus-visible:outline-none focus-visible:underline truncate ${
+                    className={`text-start text-sm font-medium leading-snug hover:text-[var(--dl-primary-text)] transition-colors focus-visible:outline-none focus-visible:underline line-clamp-2 sm:truncate ${
                       isDone || isWontDo ? 'line-through text-[var(--dl-ink-subtle)]' : 'text-[var(--dl-ink)]'
                     }`}
                   >
@@ -379,6 +450,9 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                   </button>
                   {task.kind === 'appointment' && (
                     <CalendarClock className="w-3.5 h-3.5 text-[var(--dl-primary-text)] shrink-0" />
+                  )}
+                  {task.kind === 'note' && (
+                    <StickyNote className="w-3.5 h-3.5 text-[var(--dl-secondary)] shrink-0" />
                   )}
                   {depState.blocked && (
                     <Link2 className="w-3.5 h-3.5 text-[var(--dl-warning)] shrink-0" />
@@ -445,18 +519,30 @@ export const TaskRow: React.FC<TaskRowProps> = ({
           {(task.protected || task.isHardDeadline || task.kind === 'appointment') && (
             <span
               title={t.protectedTitle}
-              className="inline-flex h-8 w-6 items-center justify-center text-[var(--dl-primary-text)]"
+              className="inline-flex h-8 w-5 items-center justify-center text-[var(--dl-primary-text)]"
             >
               <Lock className="w-3.5 h-3.5" />
             </span>
           )}
+
+          <PriorityFlag
+            priority={task.priority}
+            lang={lang}
+            onChange={(nextPrio) =>
+              updateTask(task.id, {
+                priority: nextPrio,
+                isImportant: nextPrio === 'high' || nextPrio === 'urgent',
+                isUrgent: nextPrio === 'urgent',
+              })
+            }
+          />
 
           <button
             type="button"
             onClick={() => updateTask(task.id, { isMainThree: !task.isMainThree })}
             aria-label={task.isMainThree ? t.removeMainThreeAria(task.title) : t.addMainThreeAria(task.title)}
             aria-pressed={task.isMainThree}
-            className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dl-primary)] ${
+            className={`flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dl-primary)] ${
               task.isMainThree
                 ? 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
                 : 'text-[var(--dl-ink-subtle)] hover:bg-[var(--dl-surface-muted)] hover:text-[var(--dl-ink)]'
@@ -493,7 +579,7 @@ export const TaskRow: React.FC<TaskRowProps> = ({
               onClick={() => setMenuOpen((v) => !v)}
               aria-label={isFa ? `اقدامات بیشتر برای ${task.title}` : `More actions for ${task.title}`}
               aria-expanded={menuOpen}
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--dl-ink-subtle)] hover:bg-[var(--dl-surface-muted)] hover:text-[var(--dl-ink)]"
+              className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg text-[var(--dl-ink-subtle)] hover:bg-[var(--dl-surface-muted)] hover:text-[var(--dl-ink)]"
             >
               <MoreHorizontal className="w-4 h-4" />
             </button>
@@ -514,6 +600,18 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                 >
                   <Edit3 className="w-3.5 h-3.5" />
                   <span>{isFa ? 'ویرایش سریع درجا' : 'Edit Inline'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    duplicateTask(task.id);
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-start text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{isFa ? 'کپی (Duplicate)' : 'Duplicate'}</span>
                 </button>
                 <button
                   type="button"
@@ -640,6 +738,6 @@ export const TaskRow: React.FC<TaskRowProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </SwipeableActionRow>
   );
 };

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   CalendarHeart,
+  Copy,
   Dumbbell,
   EyeOff,
   FileSpreadsheet,
@@ -21,6 +22,7 @@ import {
 } from '../../core/planner';
 import type { ExerciseLog, MenstrualCycleLog } from '../../schema/dayline';
 import { MedicineModuleView } from './PersonalModules';
+import { SwipeableActionRow } from '../shared/SwipeableActionRow';
 
 const EXERCISE_PRESETS = [
   { id: 'Walk', en: 'Walk', fa: 'پیاده‌روی' },
@@ -52,7 +54,9 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
     openDetail,
     updateHealthSettings,
     createExerciseLog,
+    deleteExerciseLog,
     createMenstrualCycle,
+    deleteMenstrualCycle,
     importHealthData,
   } = useDayline();
 
@@ -449,28 +453,52 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
                   ) : (
                     <div className="space-y-2">
                       {activeCycles.map((cy) => (
-                        <button
+                        <SwipeableActionRow
                           key={cy.id}
-                          type="button"
-                          onClick={() => openDetail({ kind: 'cycle', id: cy.id })}
-                          className="w-full text-start rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3 hover:border-[var(--dl-primary)] flex items-center justify-between gap-2"
+                          testId={`cycle-row-${cy.id}`}
+                          itemLabel={cy.startDate}
+                          onEdit={() => openDetail({ kind: 'cycle', id: cy.id })}
+                          onDelete={() => deleteMenstrualCycle(cy.id)}
+                          moreActions={[
+                            {
+                              id: 'duplicate',
+                              label: isFa ? 'کپی سابقه' : 'Duplicate',
+                              icon: <Copy className="w-3.5 h-3.5" />,
+                              onSelect: () =>
+                                createMenstrualCycle({
+                                  startDate: cy.startDate,
+                                  endDate: cy.endDate,
+                                  flowLevel: cy.flowLevel,
+                                  symptoms: [...cy.symptoms],
+                                  notes: cy.notes,
+                                  source: 'manual',
+                                }),
+                            },
+                          ]}
+                          surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3 hover:border-[var(--dl-primary)]"
                         >
-                          <div>
-                            <div className="text-xs font-bold text-[var(--dl-ink)] tabular-nums">
-                              {formatDateLabel(cy.startDate, calSys, digits, false, lang)}
-                              {cy.endDate ? ` → ${formatDateLabel(cy.endDate, calSys, digits, false, lang)}` : ''}
-                            </div>
-                            {!hs.hideCycleDetailsPrivacy && (
-                              <div className="text-[11px] text-[var(--dl-ink-muted)] mt-0.5">
-                                {cy.flowLevel}
-                                {cy.symptoms.length > 0 ? ` · ${cy.symptoms.join(', ')}` : ''}
+                          <button
+                            type="button"
+                            onClick={() => openDetail({ kind: 'cycle', id: cy.id })}
+                            className="w-full text-start flex items-center justify-between gap-2"
+                          >
+                            <div>
+                              <div className="text-xs font-bold text-[var(--dl-ink)] tabular-nums">
+                                {formatDateLabel(cy.startDate, calSys, digits, false, lang)}
+                                {cy.endDate ? ` → ${formatDateLabel(cy.endDate, calSys, digits, false, lang)}` : ''}
                               </div>
-                            )}
-                          </div>
-                          <span className="text-[11px] font-semibold text-[var(--dl-primary-text)]">
-                            {isFa ? 'ویرایش' : 'Details'}
-                          </span>
-                        </button>
+                              {!hs.hideCycleDetailsPrivacy && (
+                                <div className="text-[11px] text-[var(--dl-ink-muted)] mt-0.5">
+                                  {cy.flowLevel}
+                                  {cy.symptoms.length > 0 ? ` · ${cy.symptoms.join(', ')}` : ''}
+                                </div>
+                              )}
+                            </div>
+                            <span className="text-[11px] font-semibold text-[var(--dl-primary-text)]">
+                              {isFa ? 'ویرایش' : 'Details'}
+                            </span>
+                          </button>
+                        </SwipeableActionRow>
                       ))}
                     </div>
                   )}
@@ -606,21 +634,47 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
             ) : (
               <div className="space-y-2">
                 {activeExercises.map((ex) => (
-                  <button
+                  <SwipeableActionRow
                     key={ex.id}
-                    type="button"
-                    onClick={() => openDetail({ kind: 'exercise', id: ex.id })}
-                    className="w-full text-start rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3 hover:border-[var(--dl-primary)] flex items-center justify-between gap-2"
+                    testId={`exercise-row-${ex.id}`}
+                    itemLabel={ex.activityType}
+                    onEdit={() => openDetail({ kind: 'exercise', id: ex.id })}
+                    onDelete={() => deleteExerciseLog(ex.id)}
+                    moreActions={[
+                      {
+                        id: 'duplicate',
+                        label: isFa ? 'کپی تمرین' : 'Duplicate',
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onSelect: () =>
+                          createExerciseLog({
+                            date: ex.date,
+                            activityType: ex.activityType,
+                            durationMinutes: ex.durationMinutes,
+                            intensity: ex.intensity,
+                            distanceKm: ex.distanceKm,
+                            calories: ex.calories,
+                            notes: ex.notes,
+                            source: 'manual',
+                          }),
+                      },
+                    ]}
+                    surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3 hover:border-[var(--dl-primary)]"
                   >
-                    <div>
-                      <div className="text-sm font-bold text-[var(--dl-ink)]">{ex.activityType}</div>
-                      <div className="text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
-                        {formatDateLabel(ex.date, calSys, digits, false, lang)} · {formatMinutesLabel(ex.durationMinutes, digits, lang)} · {ex.intensity}
-                        {ex.distanceKm ? ` · ${formatDigits(ex.distanceKm, digits)} km` : ''}
+                    <button
+                      type="button"
+                      onClick={() => openDetail({ kind: 'exercise', id: ex.id })}
+                      className="w-full text-start flex items-center justify-between gap-2"
+                    >
+                      <div>
+                        <div className="text-sm font-bold text-[var(--dl-ink)]">{ex.activityType}</div>
+                        <div className="text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
+                          {formatDateLabel(ex.date, calSys, digits, false, lang)} · {formatMinutesLabel(ex.durationMinutes, digits, lang)} · {ex.intensity}
+                          {ex.distanceKm ? ` · ${formatDigits(ex.distanceKm, digits)} km` : ''}
+                        </div>
                       </div>
-                    </div>
-                    <span className="text-xs font-semibold text-[var(--dl-primary-text)]">{isFa ? 'جزئیات' : 'Details'}</span>
-                  </button>
+                      <span className="text-xs font-semibold text-[var(--dl-primary-text)]">{isFa ? 'جزئیات' : 'Details'}</span>
+                    </button>
+                  </SwipeableActionRow>
                 ))}
               </div>
             )}

@@ -67,6 +67,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ embedded = false }
   const [wins, setWins] = useState(existingReview?.wins ?? '');
   const [blockers, setBlockers] = useState(existingReview?.blockers ?? '');
   const [energy, setEnergy] = useState(existingReview?.energyLevel ?? 4);
+  const [selectedHeatmapDay, setSelectedHeatmapDay] = useState<string | null>(null);
+  const [selectedHour, setSelectedHour] = useState<number | null>(null);
 
   const firstWd = store?.preferences.firstDayOfWeek ?? 'monday';
 
@@ -204,12 +206,12 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ embedded = false }
           <div className="flex items-center justify-between gap-3">
             <div>
               {!embedded ? (
-                <h1 className="text-base sm:text-lg font-bold text-[var(--dl-ink)] flex items-center gap-2">
+                <h1 className="font-editorial text-lg sm:text-xl font-bold text-[var(--dl-ink)] flex items-center gap-2">
                   <BarChart3 className="w-5 h-5 text-[var(--dl-primary)]" />
                   <span>{t.title}</span>
                 </h1>
               ) : (
-                <h2 className="text-base font-bold text-[var(--dl-ink)] flex items-center gap-2">
+                <h2 className="font-editorial text-base font-bold text-[var(--dl-ink)] flex items-center gap-2">
                   <BarChart3 className="w-4 h-4 text-[var(--dl-primary)]" />
                   <span>{t.title}</span>
                 </h2>
@@ -401,7 +403,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ embedded = false }
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* 14-day Activity Heatmap */}
+            {/* 14-day Interactive Activity Heatmap */}
             <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-[var(--dl-ink)]">{t.heatmapTitle}</h3>
@@ -420,44 +422,61 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ embedded = false }
                   const dayNum =
                     calSys === 'solar_hijri' ? isoToSolarHijri(d.iso).jd : Number(d.iso.slice(8, 10));
                   const fullDateLabel = formatDateLabel(d.iso, calSys, digits, false, lang);
+                  const activeCell = selectedHeatmapDay === d.iso;
                   return (
-                    <div
+                    <button
                       key={d.iso}
+                      type="button"
+                      onClick={() => setSelectedHeatmapDay((prev) => (prev === d.iso ? null : d.iso))}
                       title={`${fullDateLabel} · ${formatDigits(d.score, digits)}`}
-                      className={`rounded-xl px-1 py-2 text-center overflow-hidden ${bg}`}
+                      className={`rounded-xl px-1 py-2 text-center overflow-hidden transition-transform ${bg} ${
+                        activeCell ? 'ring-2 ring-[var(--dl-primary)] ring-offset-1 ring-offset-[var(--dl-surface)]' : ''
+                      }`}
                     >
                       <div className="text-[10px] opacity-80 tabular-nums truncate">
                         {formatDigits(dayNum, digits)}
                       </div>
                       <div className="mt-1 text-xs font-bold tabular-nums">{formatDigits(d.score, digits)}</div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
+              {selectedHeatmapDay && (() => {
+                const match = heatmapDays.find((d) => d.iso === selectedHeatmapDay);
+                if (!match) return null;
+                return (
+                  <div className="rounded-xl border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs text-[var(--dl-ink)] flex items-center justify-between">
+                    <span className="font-medium">{formatDateLabel(match.iso, calSys, digits, true, lang)}</span>
+                    <span className="tabular-nums text-[var(--dl-primary-text)] font-semibold">
+                      {formatDigits(match.score, digits)} {isFa ? 'فعالیت تکمیل‌شده' : 'completed actions'}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
 
-            {/* Coach Insights */}
+            {/* Coach & Assistant Link Card */}
             <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Lightbulb className="w-4 h-4 text-[var(--dl-primary)]" />
                   <h3 className="text-sm font-bold text-[var(--dl-ink)]">{t.coachTitle}</h3>
                 </div>
                 <button
                   type="button"
-                  onClick={() => openPlannerSection('reviews')}
+                  onClick={() => setActiveTab('assistant')}
                   className="text-xs font-semibold text-[var(--dl-primary-text)] hover:underline"
                 >
-                  {isFa ? 'مرورها' : 'Reviews →'}
+                  {isFa ? 'باز کردن در دستیار ←' : 'Open in Assistant →'}
                 </button>
               </div>
               {coachInsights.length === 0 ? (
-                <p className="py-6 text-center text-xs text-[var(--dl-ink-muted)]">
+                <p className="py-4 text-center text-xs text-[var(--dl-ink-muted)]">
                   {isFa ? 'برنامه شما متعادل است.' : 'Everything looks balanced right now.'}
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {coachInsights.slice(0, 3).map((ins) => (
+                  {coachInsights.slice(0, 2).map((ins) => (
                     <div
                       key={ins.id}
                       className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3 flex items-start justify-between gap-3"
@@ -466,23 +485,26 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ embedded = false }
                         <div className="text-xs font-bold text-[var(--dl-ink)]">{ins.title}</div>
                         <p className="mt-0.5 text-xs text-[var(--dl-ink-muted)]">{ins.message}</p>
                       </div>
-                      {ins.actionLabel && ins.actionTarget && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (ins.actionTarget === 'today') setActiveTab('today');
-                            else if (ins.actionTarget === 'plan') openPlannerSection('master_planner');
-                            else if (ins.actionTarget === 'workspace') openPlannerSection('inbox');
-                          }}
-                          className="shrink-0 text-xs font-semibold text-[var(--dl-primary-text)] hover:underline"
-                        >
-                          {ins.actionLabel}
-                        </button>
-                      )}
                     </div>
                   ))}
                 </div>
               )}
+              <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--dl-border-soft)]">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('assistant')}
+                  className="rounded-xl bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+                >
+                  {isFa ? 'برنامه‌ریزی تطبیقی و مربی در دستیار' : 'Adaptive Reschedule & Coach in Assistant'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPlannerSection('reviews')}
+                  className="text-xs font-medium text-[var(--dl-ink-muted)] hover:underline"
+                >
+                  {isFa ? 'مرورها' : 'Reviews →'}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -828,13 +850,21 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ embedded = false }
               <div className="h-36 flex items-end gap-1 pt-4">
                 {summary.hourlyDistribution.map((mins, hr) => {
                   const pct = mins > 0 ? Math.max(10, Math.round((mins / maxHourly) * 100)) : 5;
+                  const activeHr = selectedHour === hr;
                   return (
-                    <div key={hr} className="flex-1 flex flex-col items-center gap-1">
+                    <button
+                      key={hr}
+                      type="button"
+                      onClick={() => setSelectedHour((prev) => (prev === hr ? null : hr))}
+                      className="flex-1 flex flex-col items-center gap-1 group"
+                      title={`${String(hr).padStart(2, '0')}:00 — ${mins} min`}
+                    >
                       <div className="w-full h-24 flex items-end">
                         <div
-                          className="w-full rounded-t-sm bg-[var(--dl-primary)] transition-all"
-                          style={{ height: `${pct}%`, opacity: mins > 0 ? 0.88 : 0.14 }}
-                          title={`${String(hr).padStart(2, '0')}:00 — ${mins} min`}
+                          className={`w-full rounded-t-sm transition-all ${
+                            activeHr ? 'bg-[var(--dl-secondary)] ring-1 ring-[var(--dl-primary)]' : 'bg-[var(--dl-primary)]'
+                          }`}
+                          style={{ height: `${pct}%`, opacity: mins > 0 || activeHr ? 0.9 : 0.16 }}
                         />
                       </div>
                       {hr % 4 === 0 ? (
@@ -844,10 +874,20 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ embedded = false }
                       ) : (
                         <span className="text-[10px] opacity-0">0</span>
                       )}
-                    </div>
+                    </button>
                   );
                 })}
               </div>
+              {selectedHour !== null && (
+                <div className="rounded-xl border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs flex items-center justify-between">
+                  <span className="font-medium text-[var(--dl-ink)] tabular-nums">
+                    {formatDigits(`${String(selectedHour).padStart(2, '0')}:00`, digits)}
+                  </span>
+                  <span className="font-semibold text-[var(--dl-primary-text)] tabular-nums">
+                    {formatDigits(summary.hourlyDistribution[selectedHour] ?? 0, digits)} {t.minUnit}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-3">

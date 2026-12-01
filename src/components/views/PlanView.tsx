@@ -6,23 +6,21 @@ import {
   Ban,
   BarChart3,
   CalendarClock,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   Eye,
   EyeOff,
   Flame,
   FolderKanban,
   FolderTree,
-  GitBranch,
   Grid2x2,
   GripVertical,
   HeartPulse,
   Inbox,
   Layers,
   LayoutGrid,
-  Lightbulb,
   ListChecks,
   MoreHorizontal,
   PencilLine,
@@ -32,36 +30,31 @@ import {
   SlidersHorizontal,
   Sparkles,
   Tag as TagIcon,
-  Target,
   Timer,
   Trash2,
-  Wallet,
   X,
 } from 'lucide-react';
+import { Wallet } from 'lucide-react';
 import { useDayline, type PlannerSection } from '../../state/DaylineContext';
 import { formatDateLabel, formatDigits, todayIso } from '../../core/calendar';
 import {
-  buildPlanTree,
   computeBudgetSummary,
   computeDeadlinesDashboard,
-  computePlanRollup,
   computeTaskGroupProgress,
   formatCurrencyAmount,
-  generateCoachInsights,
   getEisenhowerQuadrant,
-  type PlanTreeNode,
+  sortTasksByMode,
 } from '../../core/planner';
 import { getTranslations } from '../../i18n/translations';
 import {
   DEFAULT_PLANNER_MODULES,
   type CompletedVisibility,
-  type Plan,
-  type PlanLevel,
   type PlannerModuleConfig,
   type Project,
   type Reflection,
   type TagSection,
   type TaskBucket,
+  type TaskSortMode,
 } from '../../schema/dayline';
 import { BudgetView } from './BudgetView';
 import { FocusView, HabitsView } from './FocusAndHabitsViews';
@@ -69,6 +62,8 @@ import { MasterPlannerView } from './MasterPlannerView';
 import { HealthModuleView } from './HealthModuleView';
 import { ListsModuleView } from './PersonalModules';
 import { TaskRow } from '../shared/TaskRow';
+import { SwipeableActionRow } from '../shared/SwipeableActionRow';
+import { DaylineCharacter } from '../shared/BrandVisuals';
 
 const SECTION_TO_TAG_FILTER: Partial<Record<PlannerSection, TagSection>> = {
   inbox: 'tasks',
@@ -88,19 +83,25 @@ export const PlanView: React.FC = () => {
     plannerSection,
     setPlannerSection,
     openPlannerTagsManager,
-    createPlan,
+    updatePlan,
+    duplicatePlan,
     deletePlan,
     createProject,
     updateProject,
+    duplicateProject,
+    deleteProject,
     restoreProject,
     createSeasonGoal,
+    deleteSeasonGoal,
     incrementSeasonGoal,
     applyTemplateToDay,
     createTask,
     updateTask,
+    duplicateTask,
+    softDeleteTask,
     restoreTask,
+    reorderTasksDrag,
     setActiveTab,
-    setTaskStatus,
     openDetail,
     openQuickAddWithDefaults,
     openInsights,
@@ -115,22 +116,15 @@ export const PlanView: React.FC = () => {
   const [customizeMode, setCustomizeMode] = useState(false);
   const [dragModuleId, setDragModuleId] = useState<string | null>(null);
 
-  // Goals Tree states
-  const [newPlanTitle, setNewPlanTitle] = useState('');
-  const [newPlanLevel, setNewPlanLevel] = useState<PlanLevel>('yearly');
-  const [newPlanParentId, setNewPlanParentId] = useState<string>('');
-  const [newPlanDeadline, setNewPlanDeadline] = useState<string>('');
-  const [selectedYearId, setSelectedYearId] = useState<string | null>(null);
-  const [selectedMonthId, setSelectedMonthId] = useState<string | null>(null);
-  const [selectedWeekId, setSelectedWeekId] = useState<string | null>(null);
-  const [treeModalOpen, setTreeModalOpen] = useState(false);
-  const [inlineChildParent, setInlineChildParent] = useState<{ parentId: string; level: PlanLevel } | null>(null);
-  const [inlineChildTitle, setInlineChildTitle] = useState('');
-
   // Inbox states
   const [inboxInput, setInboxInput] = useState('');
+  const [inboxCreateKind, setInboxCreateKind] = useState<'task' | 'note'>('task');
   const [inboxBucket, setInboxBucket] = useState<Exclude<TaskBucket, 'active'>>('inbox');
   const [inboxFilter, setInboxFilter] = useState<'all' | Exclude<TaskBucket, 'active'>>('all');
+  const [inboxKindFilter, setInboxKindFilter] = useState<'all' | 'task' | 'appointment' | 'note'>('all');
+  const [draggingInboxId, setDraggingInboxId] = useState<string | null>(null);
+  const [dragOverInboxId, setDragOverInboxId] = useState<string | null>(null);
+  const [pendingInboxOrderIds, setPendingInboxOrderIds] = useState<string[] | null>(null);
 
   // Reviews states
   const [reviewPeriod, setReviewPeriod] = useState<Reflection['period']>('weekly');
@@ -156,11 +150,6 @@ export const PlanView: React.FC = () => {
     [store?.plans]
   );
 
-  const planTree = useMemo(() => {
-    if (!store) return { roots: [], unlinkedPlanTasks: [] };
-    return buildPlanTree(store.plans, store.tasks, store.subtasks);
-  }, [store]);
-
   if (!store) return null;
   const lang = store.preferences.language;
   const isFa = lang === 'fa';
@@ -174,11 +163,11 @@ export const PlanView: React.FC = () => {
 
   const deadlines = computeDeadlinesDashboard(store.tasks, store.plans, store.projects, today);
   const budgetSummary = computeBudgetSummary(store.moneySettings, store.moneyEntries, today);
-  const coachInsights = generateCoachInsights(store, today, lang);
 
   const activeSection: PlannerSection = plannerSection === 'budget' ? 'finance' : plannerSection;
   const completedVisibility: CompletedVisibility =
     store.preferences.viewPreferences?.completedVisibility ?? 'show_all';
+  const inboxSortMode: TaskSortMode = store.preferences.viewPreferences?.inboxSortMode ?? 'priority';
 
   const activeTasks = store.tasks.filter((tk) => !tk.deletedAt && !tk.archivedAt);
   const inboxBaseTasks = activeTasks.filter((tk) => !tk.scheduledDate || tk.bucket !== 'active');
@@ -189,10 +178,15 @@ export const PlanView: React.FC = () => {
         ? inboxBaseTasks.filter((tk) => tk.status !== 'pending')
         : inboxBaseTasks;
   const inboxAllTasks = inboxBaseTasks.filter((tk) => tk.status === 'pending');
-  const inboxTasks =
+  const inboxBucketFiltered =
     inboxFilter === 'all'
       ? inboxByVisibility
       : inboxByVisibility.filter((tk) => (tk.bucket === 'active' ? 'inbox' : tk.bucket) === inboxFilter);
+  const inboxKindFiltered =
+    inboxKindFilter === 'all'
+      ? inboxBucketFiltered
+      : inboxBucketFiltered.filter((tk) => tk.kind === inboxKindFilter);
+  const inboxTasks = sortTasksByMode(inboxKindFiltered, inboxSortMode);
 
   const openTasks = activeTasks.filter((tk) => tk.status === 'pending');
   const q1 = openTasks.filter((tk) => getEisenhowerQuadrant(tk, today) === 'Q1');
@@ -273,13 +267,6 @@ export const PlanView: React.FC = () => {
       metric: `${formatDigits(activeProjects.filter((p) => p.status === 'active').length, digits)} ${isFa ? 'فعال' : 'active'}`,
       icon: <FolderKanban className="w-5 h-5" />,
     },
-    goals: {
-      id: 'goals',
-      title: t.sections.goals,
-      desc: t.sectionDescs.goals,
-      metric: `${formatDigits(activePlans.length, digits)} ${isFa ? 'هدف' : 'plans'}`,
-      icon: <Target className="w-5 h-5" />,
-    },
     finance: {
       id: 'finance',
       title: t.sections.budget,
@@ -321,13 +308,6 @@ export const PlanView: React.FC = () => {
       desc: t.sectionDescs.seasons,
       metric: `${formatDigits(store.seasons.filter((s) => !s.deletedAt).length, digits)} ${isFa ? 'فصل' : 'seasons'}`,
       icon: <Sparkles className="w-5 h-5" />,
-    },
-    coach: {
-      id: 'coach',
-      title: t.sections.coach,
-      desc: t.sectionDescs.coach,
-      metric: `${formatDigits(coachInsights.length, digits)} ${isFa ? 'پیشنهاد' : 'tips'}`,
-      icon: <Lightbulb className="w-5 h-5" />,
     },
     wontdo: {
       id: 'wontdo',
@@ -384,10 +364,8 @@ export const PlanView: React.FC = () => {
       case 'habits': return <Flame className="w-3.5 h-3.5" />;
       case 'reviews': return <PencilLine className="w-3.5 h-3.5" />;
       case 'projects': return <FolderKanban className="w-3.5 h-3.5" />;
-      case 'goals': return <Target className="w-3.5 h-3.5" />;
       case 'deadlines': return <CalendarClock className="w-3.5 h-3.5" />;
       case 'seasons': return <Sparkles className="w-3.5 h-3.5" />;
-      case 'coach': return <Lightbulb className="w-3.5 h-3.5" />;
       case 'lists': return <ListChecks className="w-3.5 h-3.5" />;
       case 'templates': return <Layers className="w-3.5 h-3.5" />;
       case 'wontdo': return <Ban className="w-3.5 h-3.5" />;
@@ -407,317 +385,28 @@ export const PlanView: React.FC = () => {
     { id: 'eisenhower', label: t.sections.eisenhower, icon: <Grid2x2 className="w-3.5 h-3.5" /> },
   ];
 
-  // Goals hierarchy computations
-  const yearlyPlans = activePlans.filter((p) => p.level === 'yearly');
-  const monthlyPlansAll = activePlans.filter((p) => p.level === 'monthly');
-  const weeklyPlansAll = activePlans.filter((p) => p.level === 'weekly');
-
-  const visibleMonthly = selectedYearId ? monthlyPlansAll.filter((p) => p.parentId === selectedYearId) : monthlyPlansAll;
-  const visibleWeekly = selectedMonthId
-    ? weeklyPlansAll.filter((p) => p.parentId === selectedMonthId)
-    : selectedYearId
-      ? weeklyPlansAll.filter((p) => p.parentId === selectedYearId || visibleMonthly.some((m) => m.id === p.parentId))
-      : weeklyPlansAll;
-
-  const activeFilterPlanId = selectedWeekId ?? selectedMonthId ?? selectedYearId;
-  const visibleDailyTasks = store.tasks.filter((tk) => {
-    if (tk.deletedAt || tk.archivedAt) return false;
-    if (activeFilterPlanId) {
-      if (tk.planId === activeFilterPlanId) return true;
-      if (!selectedWeekId && selectedMonthId) {
-        return weeklyPlansAll.some((w) => w.parentId === selectedMonthId && tk.planId === w.id);
-      }
-      if (!selectedWeekId && !selectedMonthId && selectedYearId) {
-        return visibleMonthly.some((m) => tk.planId === m.id) || visibleWeekly.some((w) => tk.planId === w.id);
-      }
-      return false;
+  const handleInboxDrop = (targetId: string) => {
+    setDragOverInboxId(null);
+    if (!draggingInboxId || draggingInboxId === targetId) {
+      setDraggingInboxId(null);
+      return;
     }
-    return Boolean(tk.planId) || tk.scheduledDate === today;
-  });
-
-  const parentCandidates: Plan[] =
-    newPlanLevel === 'yearly' ? [] : newPlanLevel === 'monthly' ? yearlyPlans : [...monthlyPlansAll, ...yearlyPlans];
-
-  const handleCreateMainPlan = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newPlanTitle.trim()) return;
-    const created = createPlan({
-      title: newPlanTitle.trim(),
-      level: newPlanLevel,
-      parentId: newPlanLevel === 'yearly' ? null : newPlanParentId || null,
-      description: '',
-      goalIds: [],
-      startDate: today,
-      endDate: newPlanDeadline || today,
-      deadline: newPlanDeadline || null,
-      calendarSystem: calSys,
-    });
-    setNewPlanTitle('');
-    setNewPlanDeadline('');
-    if (created.level === 'yearly') {
-      setSelectedYearId(created.id);
-      setSelectedMonthId(null);
-      setSelectedWeekId(null);
-    } else if (created.level === 'monthly') {
-      setSelectedMonthId(created.id);
-      setSelectedWeekId(null);
-    } else {
-      setSelectedWeekId(created.id);
+    const ids = inboxTasks.map((tk) => tk.id);
+    const fromIdx = ids.indexOf(draggingInboxId);
+    const toIdx = ids.indexOf(targetId);
+    setDraggingInboxId(null);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const nextIds = [...ids];
+    const [moved] = nextIds.splice(fromIdx, 1);
+    nextIds.splice(toIdx, 0, moved);
+    if (inboxSortMode === 'priority') {
+      setPendingInboxOrderIds(nextIds);
+      return;
     }
-  };
-
-  const handleAddInlineChild = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inlineChildParent || !inlineChildTitle.trim()) return;
-    const created = createPlan({
-      title: inlineChildTitle.trim(),
-      level: inlineChildParent.level,
-      parentId: inlineChildParent.parentId,
-      description: '',
-      goalIds: [],
-      startDate: today,
-      endDate: today,
-      deadline: null,
-      calendarSystem: calSys,
-    });
-    setInlineChildTitle('');
-    setInlineChildParent(null);
-    if (created.level === 'monthly') {
-      setSelectedYearId(inlineChildParent.parentId);
-      setSelectedMonthId(created.id);
-    } else if (created.level === 'weekly') {
-      setSelectedWeekId(created.id);
+    if (inboxSortMode !== 'manual') {
+      updateViewPreferences({ inboxSortMode: 'manual' });
     }
-  };
-
-  const renderPlanCard = (plan: Plan, isSelected: boolean, onSelect: () => void) => {
-    const rollup = computePlanRollup(plan, store.plans, store.tasks, store.subtasks);
-    const childPlanLevel: PlanLevel | null =
-      plan.level === 'yearly' ? 'monthly' : plan.level === 'monthly' ? 'weekly' : null;
-    const childBtnLabel =
-      plan.level === 'yearly' ? t.addChildMonthly : plan.level === 'monthly' ? t.addChildWeekly : t.addChildTask;
-    const isInlineHere = inlineChildParent?.parentId === plan.id;
-
-    return (
-      <div
-        key={plan.id}
-        data-testid={`plan-card-${plan.id}`}
-        className={`rounded-xl border p-3.5 transition-colors ${
-          isSelected
-            ? 'border-[var(--dl-primary)] bg-[var(--dl-primary-soft)]'
-            : 'border-[var(--dl-border)] bg-[var(--dl-surface)] hover:border-[var(--dl-secondary)]'
-        }`}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <button type="button" onClick={onSelect} className="text-start flex-1 min-w-0">
-            <h3 className="text-xs font-bold text-[var(--dl-ink)] leading-snug">{plan.title}</h3>
-            {plan.deadline && (
-              <div className="mt-1 text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
-                {t.deadlineLabel}: {formatDateLabel(plan.deadline, calSys, digits, false, lang)}
-              </div>
-            )}
-          </button>
-          <div className="flex items-center gap-1 shrink-0">
-            <span className="text-[11px] font-semibold text-[var(--dl-primary-text)] tabular-nums">
-              {formatDigits(rollup.percent, digits)}
-              {pctSign}
-            </span>
-            <button
-              type="button"
-              onClick={() => openDetail({ kind: 'plan', id: plan.id })}
-              aria-label={isFa ? `جزئیات ${plan.title}` : `Details for ${plan.title}`}
-              className="p-1 rounded-md text-[var(--dl-ink-subtle)] hover:text-[var(--dl-primary-text)]"
-            >
-              <PencilLine className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => deletePlan(plan.id)}
-              aria-label={t.deletePlanAria(plan.title)}
-              className="p-1 rounded-md text-[var(--dl-ink-subtle)] hover:text-[var(--dl-danger)]"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-
-        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--dl-surface-muted)]">
-          <div className="h-full rounded-full bg-[var(--dl-primary)] transition-all" style={{ width: `${rollup.percent}%` }} />
-        </div>
-
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
-          <span className="text-[10px] text-[var(--dl-ink-muted)] tabular-nums">
-            {formatDigits(rollup.doneCount, digits)} {t.ofWord} {formatDigits(rollup.totalActive, digits)}
-          </span>
-          <div className="flex items-center gap-1">
-            {childPlanLevel && (
-              <button
-                type="button"
-                onClick={() => {
-                  setInlineChildParent({ parentId: plan.id, level: childPlanLevel });
-                  setInlineChildTitle('');
-                }}
-                className="rounded-md bg-[var(--dl-primary-soft)] px-2 py-1 text-[10px] font-semibold text-[var(--dl-primary-soft-ink)] hover:opacity-90"
-              >
-                {childBtnLabel}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => openQuickAddWithDefaults({ scheduledDate: today, planId: plan.id })}
-              className="rounded-md border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2 py-1 text-[10px] font-medium text-[var(--dl-ink)] hover:border-[var(--dl-primary)]"
-            >
-              {t.addChildTask}
-            </button>
-          </div>
-        </div>
-
-        {isInlineHere && (
-          <form onSubmit={handleAddInlineChild} className="mt-2.5 flex items-center gap-1.5 pt-2 border-t border-[var(--dl-border-soft)]">
-            <input
-              type="text"
-              autoFocus
-              value={inlineChildTitle}
-              onChange={(e) => setInlineChildTitle(e.target.value)}
-              placeholder={t.newPlanPlaceholder}
-              className="flex-1 min-w-0 rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2.5 py-1.5 text-xs"
-            />
-            <button type="submit" className="rounded-lg bg-[var(--dl-primary)] px-2.5 py-1.5 text-[11px] font-medium text-white">
-              {t.addGoalBtn}
-            </button>
-            <button type="button" onClick={() => setInlineChildParent(null)} className="p-1 text-[var(--dl-ink-subtle)]" aria-label={t.closeTree}>
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </form>
-        )}
-      </div>
-    );
-  };
-
-  const renderTreeNode = (node: PlanTreeNode, depth = 0): React.ReactNode => {
-    const levelLabel =
-      node.plan.level === 'yearly' ? t.yearly : node.plan.level === 'monthly' ? t.monthly : t.weekly;
-    const childPlanLevel: PlanLevel | null =
-      node.plan.level === 'yearly' ? 'monthly' : node.plan.level === 'monthly' ? 'weekly' : null;
-    const isInlineHere = inlineChildParent?.parentId === node.plan.id;
-
-    return (
-      <div
-        key={node.plan.id}
-        className={depth > 0 ? 'relative ps-5 ms-3 border-s-2 border-[var(--dl-primary)]/35 pt-2' : 'pt-2'}
-      >
-        {depth > 0 && (
-          <span aria-hidden="true" className="absolute start-0 top-6 w-4 border-t-2 border-[var(--dl-primary)]/35" />
-        )}
-        <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => openDetail({ kind: 'plan', id: node.plan.id })}
-              className="min-w-0 text-start hover:text-[var(--dl-primary-text)]"
-            >
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <span className="rounded-md bg-[var(--dl-primary-soft)] px-2 py-0.5 font-semibold text-[var(--dl-primary-soft-ink)]">
-                  {levelLabel}
-                </span>
-                {node.plan.deadline && (
-                  <span className="text-[var(--dl-ink-muted)] tabular-nums">
-                    {t.deadlineLabel}: {formatDateLabel(node.plan.deadline, calSys, digits, false, lang)}
-                  </span>
-                )}
-              </div>
-              <h4 className="mt-1 text-sm font-bold text-[var(--dl-ink)]">{node.plan.title}</h4>
-            </button>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-[var(--dl-primary-text)] tabular-nums">
-                {formatDigits(node.rollup.doneCount, digits)}/{formatDigits(node.rollup.totalActive, digits)} ({formatDigits(node.rollup.percent, digits)}{pctSign})
-              </span>
-              {childPlanLevel && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInlineChildParent({ parentId: node.plan.id, level: childPlanLevel });
-                    setInlineChildTitle('');
-                  }}
-                  className="rounded-md bg-[var(--dl-primary-soft)] px-2 py-1 text-[11px] font-medium text-[var(--dl-primary-soft-ink)]"
-                >
-                  {node.plan.level === 'yearly' ? t.addChildMonthly : t.addChildWeekly}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => openQuickAddWithDefaults({ scheduledDate: today, planId: node.plan.id })}
-                className="rounded-md border border-[var(--dl-border)] px-2 py-1 text-[11px] font-medium text-[var(--dl-ink)]"
-              >
-                {t.addChildTask}
-              </button>
-            </div>
-          </div>
-
-          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--dl-surface-muted)]">
-            <div className="h-full rounded-full bg-[var(--dl-primary)]" style={{ width: `${node.rollup.percent}%` }} />
-          </div>
-
-          {isInlineHere && (
-            <form onSubmit={handleAddInlineChild} className="mt-2.5 flex items-center gap-1.5 pt-2 border-t border-[var(--dl-border-soft)]">
-              <input
-                type="text"
-                autoFocus
-                value={inlineChildTitle}
-                onChange={(e) => setInlineChildTitle(e.target.value)}
-                placeholder={t.newPlanPlaceholder}
-                className="flex-1 rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2.5 py-1.5 text-xs"
-              />
-              <button type="submit" className="rounded-lg bg-[var(--dl-primary)] px-3 py-1.5 text-xs font-medium text-white">
-                {t.addGoalBtn}
-              </button>
-              <button type="button" onClick={() => setInlineChildParent(null)} className="p-1 text-[var(--dl-ink-subtle)]">
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </form>
-          )}
-        </div>
-
-        {node.directTasks.length > 0 && (
-          <div className="relative ps-5 ms-3 border-s-2 border-[var(--dl-border)] pt-2 space-y-1.5">
-            {node.directTasks.map((tk) => (
-              <div
-                key={tk.id}
-                className="relative flex items-center justify-between gap-2 rounded-lg border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs"
-              >
-                <span aria-hidden="true" className="absolute -start-5 top-1/2 w-4 border-t-2 border-[var(--dl-border)]" />
-                <div className="flex items-center gap-2 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => setTaskStatus(tk.id, tk.status === 'done' ? 'pending' : 'done')}
-                    aria-label={tk.status === 'done' ? taskTr.returnPendingAria(tk.title) : taskTr.completeAria(tk.title)}
-                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                      tk.status === 'done' ? 'border-[var(--dl-success)] bg-[var(--dl-success)] text-white' : 'border-[var(--dl-border)]'
-                    }`}
-                  >
-                    {tk.status === 'done' && <Check className="w-3 h-3" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openDetail({ kind: 'task', id: tk.id })}
-                    className={`truncate text-start font-medium ${
-                      tk.status === 'done' ? 'line-through text-[var(--dl-ink-subtle)]' : 'text-[var(--dl-ink)]'
-                    }`}
-                  >
-                    {tk.title}
-                  </button>
-                </div>
-                <span className="text-[11px] text-[var(--dl-ink-muted)] tabular-nums shrink-0">
-                  {formatDigits(tk.estimatedMinutes, digits)} {taskTr.minUnit}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {node.children.map((child) => renderTreeNode(child, depth + 1))}
-      </div>
-    );
+    reorderTasksDrag(nextIds);
   };
 
   const tagTargetSection: TagSection = SECTION_TO_TAG_FILTER[activeSection] ?? 'all';
@@ -728,7 +417,7 @@ export const PlanView: React.FC = () => {
       {/* Planner Hub Header & Section Navigation */}
       <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h1 className="text-lg font-bold text-[var(--dl-ink)]">{t.title}</h1>
+          <h1 className="text-xl font-bold font-editorial text-[var(--dl-ink)]">{t.title}</h1>
           <div className="flex items-center gap-2">
             {activeSection === 'overview' && (
               <>
@@ -927,12 +616,38 @@ export const PlanView: React.FC = () => {
       {/* MASTER PLANNER */}
       {activeSection === 'master_planner' && <MasterPlannerView />}
 
-      {/* SECTION 1: INBOX / SOMEDAY / WAITING */}
+      {/* SECTION 1: INBOX / SOMEDAY / WAITING / NOTES */}
       {activeSection === 'inbox' && (
         <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-bold text-[var(--dl-ink)]">{wT.inboxTitle}</h2>
             <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label={isFa ? 'نوع مورد' : 'Entry type filter'}
+                value={inboxKindFilter}
+                onChange={(e) => setInboxKindFilter(e.target.value as 'all' | 'task' | 'appointment' | 'note')}
+                className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2 py-1 text-xs min-h-[34px]"
+              >
+                <option value="all">{isFa ? 'همه نوع‌ها' : 'All kinds'}</option>
+                <option value="task">{isFa ? 'کارها' : 'Tasks'}</option>
+                <option value="note">{isFa ? 'یادداشت‌ها' : 'Notes'}</option>
+                <option value="appointment">{isFa ? 'رویدادها' : 'Events'}</option>
+              </select>
+              <select
+                aria-label={isFa ? 'مرتب‌سازی صندوق ورودی' : 'Sort inbox'}
+                value={inboxSortMode}
+                onChange={(e) => {
+                  setPendingInboxOrderIds(null);
+                  updateViewPreferences({ inboxSortMode: e.target.value as TaskSortMode });
+                }}
+                className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2 py-1 text-xs min-h-[34px]"
+              >
+                <option value="priority">{isFa ? 'مرتب‌سازی: اولویت' : 'Sort: Priority'}</option>
+                <option value="manual">{isFa ? 'مرتب‌سازی: دستی' : 'Sort: Manual'}</option>
+                <option value="due_date">{isFa ? 'مرتب‌سازی: سررسید' : 'Sort: Due Date'}</option>
+                <option value="created">{isFa ? 'مرتب‌سازی: جدیدترین' : 'Sort: Newest'}</option>
+                <option value="alphabetical">{isFa ? 'مرتب‌سازی: الفبایی' : 'Sort: A–Z'}</option>
+              </select>
               <select
                 aria-label={isFa ? 'نمایش تکمیل‌شده‌ها' : 'Completed visibility'}
                 value={completedVisibility}
@@ -972,11 +687,27 @@ export const PlanView: React.FC = () => {
             onSubmit={(e) => {
               e.preventDefault();
               if (!inboxInput.trim()) return;
-              createTask({ title: inboxInput.trim(), scheduledDate: null, bucket: inboxBucket });
+              createTask({
+                title: inboxInput.trim(),
+                scheduledDate: null,
+                bucket: inboxBucket,
+                kind: inboxCreateKind,
+                estimatedMinutes: inboxCreateKind === 'note' ? 0 : 30,
+                priority: inboxCreateKind === 'note' ? 'none' : 'medium',
+              });
               setInboxInput('');
             }}
             className="flex flex-col sm:flex-row gap-2"
           >
+            <select
+              aria-label={isFa ? 'نوع ثبت' : 'Create kind'}
+              value={inboxCreateKind}
+              onChange={(e) => setInboxCreateKind(e.target.value as 'task' | 'note')}
+              className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs min-h-[42px]"
+            >
+              <option value="task">{isFa ? 'کار' : 'Task'}</option>
+              <option value="note">{isFa ? 'یادداشت' : 'Note'}</option>
+            </select>
             <select
               value={inboxBucket}
               onChange={(e) => setInboxBucket(e.target.value as Exclude<TaskBucket, 'active'>)}
@@ -990,7 +721,7 @@ export const PlanView: React.FC = () => {
               type="text"
               value={inboxInput}
               onChange={(e) => setInboxInput(e.target.value)}
-              placeholder={wT.inboxPlaceholder}
+              placeholder={inboxCreateKind === 'note' ? (isFa ? 'ثبت سریع یادداشت یا ایده...' : 'Capture quick note or thought...') : wT.inboxPlaceholder}
               className="flex-1 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
             />
             <button
@@ -1001,6 +732,36 @@ export const PlanView: React.FC = () => {
               <span>{wT.addBtn}</span>
             </button>
           </form>
+
+          {pendingInboxOrderIds && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] px-3.5 py-2.5 text-xs">
+              <span className="font-medium text-[var(--dl-primary-soft-ink)]">
+                {isFa
+                  ? 'برای ذخیره ترتیب دستی بدون تغییر اولویت کارها، مرتب‌سازی به حالت دستی تغییر کند؟'
+                  : 'Switch Inbox sort to Manual to save your custom order without altering priority flags?'}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateViewPreferences({ inboxSortMode: 'manual' });
+                    reorderTasksDrag(pendingInboxOrderIds);
+                    setPendingInboxOrderIds(null);
+                  }}
+                  className="rounded-lg bg-[var(--dl-primary)] px-3 py-1 font-semibold text-white"
+                >
+                  {isFa ? 'بله، دستی شود' : 'Switch to Manual'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingInboxOrderIds(null)}
+                  className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2.5 py-1 text-[var(--dl-ink-muted)]"
+                >
+                  {isFa ? 'انصراف' : 'Cancel'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {inboxTasks.length === 0 ? (
             <div className="py-8 text-center space-y-2">
@@ -1019,7 +780,18 @@ export const PlanView: React.FC = () => {
               {inboxTasks.map((tk) => (
                 <div key={tk.id} className="flex flex-col sm:flex-row sm:items-center gap-2">
                   <div className="flex-1 min-w-0">
-                    <TaskRow task={tk} compact />
+                    <TaskRow
+                      task={tk}
+                      compact
+                      draggableRow
+                      isDragTarget={dragOverInboxId === tk.id && draggingInboxId !== tk.id}
+                      onDragStartRow={(id) => setDraggingInboxId(id)}
+                      onDragOverRow={(e, id) => {
+                        e.preventDefault();
+                        if (dragOverInboxId !== id) setDragOverInboxId(id);
+                      }}
+                      onDropRow={(id) => handleInboxDrop(id)}
+                    />
                   </div>
                   <div className="flex items-center gap-1.5 self-end sm:self-center shrink-0">
                     <select
@@ -1093,17 +865,20 @@ export const PlanView: React.FC = () => {
       {activeSection === 'reviews' && (
         <div className="space-y-5" data-testid="reviews-section">
           <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-[var(--dl-ink)] flex items-center gap-2">
-                  <PencilLine className="w-4 h-4 text-[var(--dl-primary)]" />
-                  <span>{isFa ? 'مرور و بازبینی ساختاریافته' : 'Structured Reviews'}</span>
-                </h2>
-                <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
-                  {isFa
-                    ? 'مرورهای روزانه، هفتگی و ماهانه خود را ثبت کنید و تاریخچه را در یک جا مرور نمایید.'
-                    : 'Capture daily, weekly, and monthly reflections and export printable reports.'}
-                </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <DaylineCharacter state="reviewing" size={50} />
+                <div>
+                  <h2 className="text-lg font-bold font-editorial text-[var(--dl-ink)] flex items-center gap-2">
+                    <PencilLine className="w-4 h-4 text-[var(--dl-primary)]" />
+                    <span>{isFa ? 'مرور و بازبینی ساختاریافته' : 'Structured Reviews'}</span>
+                  </h2>
+                  <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
+                    {isFa
+                      ? 'مرورهای روزانه، هفتگی و ماهانه خود را ثبت کنید و تاریخچه را در یک جا مرور نمایید.'
+                      : 'Capture daily, weekly, and monthly reflections and export printable reports.'}
+                  </p>
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -1226,9 +1001,30 @@ export const PlanView: React.FC = () => {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {activeReviews.map((ref) => (
-                  <div
+                  <SwipeableActionRow
                     key={ref.id}
-                    className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 flex items-start justify-between gap-2"
+                    testId={`review-card-${ref.id}`}
+                    itemLabel={ref.wins || ref.blockers || ref.date}
+                    onEdit={() => openDetail({ kind: 'reflection', id: ref.id })}
+                    onDelete={() => deleteReflection(ref.id)}
+                    moreActions={[
+                      {
+                        id: 'duplicate',
+                        label: isFa ? 'کپی مرور' : 'Duplicate',
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onSelect: () =>
+                          saveReflection({
+                            period: ref.period,
+                            date: today,
+                            wins: ref.wins,
+                            blockers: ref.blockers,
+                            notes: ref.notes,
+                            mood: ref.mood,
+                            energyLevel: ref.energyLevel,
+                          }),
+                      },
+                    ]}
+                    surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 flex items-start justify-between gap-2"
                   >
                     <button
                       type="button"
@@ -1254,7 +1050,7 @@ export const PlanView: React.FC = () => {
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
-                  </div>
+                  </SwipeableActionRow>
                 ))}
               </div>
             )}
@@ -1297,10 +1093,11 @@ export const PlanView: React.FC = () => {
                 aria-label="Project priority"
                 className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2.5 py-2 text-xs min-h-[40px]"
               >
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-                <option value="urgent">Urgent</option>
+                <option value="none">{isFa ? 'بدون پرچم' : 'Unflagged'}</option>
+                <option value="low">{isFa ? 'کم' : 'Low'}</option>
+                <option value="medium">{isFa ? 'متوسط' : 'Medium'}</option>
+                <option value="high">{isFa ? 'بالا' : 'High'}</option>
+                <option value="urgent">{isFa ? 'فوری' : 'Urgent'}</option>
               </select>
               <input
                 type="date"
@@ -1360,7 +1157,37 @@ export const PlanView: React.FC = () => {
                 const msInput = milestoneTitleByProj[proj.id] ?? '';
 
                 return (
-                  <div key={proj.id} className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3">
+                  <SwipeableActionRow
+                    key={proj.id}
+                    testId={`project-card-${proj.id}`}
+                    itemLabel={proj.title}
+                    onEdit={() => openDetail({ kind: 'project', id: proj.id })}
+                    onDelete={() => deleteProject(proj.id)}
+                    moreActions={[
+                      {
+                        id: 'duplicate',
+                        label: isFa ? 'کپی پروژه' : 'Duplicate',
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onSelect: () => duplicateProject(proj.id),
+                      },
+                      {
+                        id: 'add_task',
+                        label: isFa ? 'افزودن تسک به پروژه' : 'Add Task to Project',
+                        icon: <Plus className="w-3.5 h-3.5" />,
+                        onSelect: () => openQuickAddWithDefaults({ scheduledDate: today, projectId: proj.id }),
+                      },
+                      {
+                        id: 'archive_toggle',
+                        label: proj.status === 'archived' ? t.projectRestoreBtn : t.projectArchiveBtn,
+                        icon: proj.status === 'archived' ? <RotateCcw className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />,
+                        onSelect: () =>
+                          proj.status === 'archived'
+                            ? restoreProject(proj.id)
+                            : updateProject(proj.id, { status: 'archived', archivedAt: new Date().toISOString() }),
+                      },
+                    ]}
+                    surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3"
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0 flex-1">
                         <button
@@ -1481,7 +1308,7 @@ export const PlanView: React.FC = () => {
                         </div>
                       </div>
                     )}
-                  </div>
+                  </SwipeableActionRow>
                 );
               })}
             </div>
@@ -1498,7 +1325,28 @@ export const PlanView: React.FC = () => {
                       <span className="tabular-nums">{formatDigits(colProjects.length, digits)}</span>
                     </div>
                     {colProjects.map((proj) => (
-                      <div key={proj.id} className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3 space-y-2">
+                      <SwipeableActionRow
+                        key={proj.id}
+                        testId={`project-kanban-${proj.id}`}
+                        itemLabel={proj.title}
+                        onEdit={() => openDetail({ kind: 'project', id: proj.id })}
+                        onDelete={() => deleteProject(proj.id)}
+                        moreActions={[
+                          {
+                            id: 'duplicate',
+                            label: isFa ? 'کپی پروژه' : 'Duplicate',
+                            icon: <Copy className="w-3.5 h-3.5" />,
+                            onSelect: () => duplicateProject(proj.id),
+                          },
+                          {
+                            id: 'add_task',
+                            label: isFa ? 'افزودن تسک' : 'Add Task',
+                            icon: <Plus className="w-3.5 h-3.5" />,
+                            onSelect: () => openQuickAddWithDefaults({ scheduledDate: today, projectId: proj.id }),
+                          },
+                        ]}
+                        surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3 space-y-2"
+                      >
                         <button
                           type="button"
                           onClick={() => openDetail({ kind: 'project', id: proj.id })}
@@ -1535,7 +1383,7 @@ export const PlanView: React.FC = () => {
                             </button>
                           )}
                         </div>
-                      </div>
+                      </SwipeableActionRow>
                     ))}
                   </div>
                 );
@@ -1576,212 +1424,7 @@ export const PlanView: React.FC = () => {
         </div>
       )}
 
-      {/* SECTION 7: GOALS TREE (4-LANE CASCADING + FULL TREE CHART MODAL PRESERVED) */}
-      {activeSection === 'goals' && (
-        <div className="space-y-4">
-          <form onSubmit={handleCreateMainPlan} className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3">
-            <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2">
-              <select
-                value={newPlanLevel}
-                onChange={(e) => {
-                  const lvl = e.target.value as PlanLevel;
-                  setNewPlanLevel(lvl);
-                  if (lvl === 'yearly') setNewPlanParentId('');
-                  else if (lvl === 'monthly') setNewPlanParentId(selectedYearId ?? yearlyPlans[0]?.id ?? '');
-                  else setNewPlanParentId(selectedMonthId ?? monthlyPlansAll[0]?.id ?? yearlyPlans[0]?.id ?? '');
-                }}
-                aria-label={t.planLevelAria}
-                className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs font-medium min-h-[40px]"
-              >
-                <option value="yearly">{t.yearlyOpt}</option>
-                <option value="monthly">{t.monthlyOpt}</option>
-                <option value="weekly">{t.weeklyOpt}</option>
-              </select>
-
-              {newPlanLevel !== 'yearly' && (
-                <select
-                  value={newPlanParentId}
-                  onChange={(e) => setNewPlanParentId(e.target.value)}
-                  aria-label={t.parentLabel}
-                  className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs font-medium max-w-xs min-h-[40px]"
-                >
-                  <option value="">{t.noParentOpt}</option>
-                  {parentCandidates.map((par) => (
-                    <option key={par.id} value={par.id}>
-                      ({par.level === 'yearly' ? t.yearly : t.monthly}) {par.title}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <input
-                type="text"
-                value={newPlanTitle}
-                onChange={(e) => setNewPlanTitle(e.target.value)}
-                placeholder={t.newPlanPlaceholder}
-                className="flex-1 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[40px]"
-              />
-
-              <input
-                type="date"
-                value={newPlanDeadline}
-                onChange={(e) => setNewPlanDeadline(e.target.value)}
-                aria-label={t.deadlineLabel}
-                className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2.5 py-2 text-xs tabular-nums min-h-[40px]"
-              />
-
-              <button
-                type="submit"
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)] whitespace-nowrap min-h-[40px]"
-              >
-                <Plus className="w-4 h-4" />
-                <span>{t.addGoalBtn}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTreeModalOpen(true)}
-                data-testid="open-tree-chart-btn"
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--dl-primary-soft-ink)] hover:opacity-90 whitespace-nowrap min-h-[40px]"
-              >
-                <GitBranch className="w-4 h-4" />
-                <span>{t.treeChartBtn}</span>
-              </button>
-            </div>
-
-            {activeFilterPlanId && (
-              <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs">
-                <span className="text-[var(--dl-primary-soft-ink)] font-medium">{t.filteredByParent}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedYearId(null);
-                    setSelectedMonthId(null);
-                    setSelectedWeekId(null);
-                  }}
-                  className="font-semibold text-[var(--dl-primary-text)] hover:underline"
-                >
-                  {t.showAllFilter}
-                </button>
-              </div>
-            )}
-          </form>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-start">
-            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--dl-ink-muted)]">{t.yearly}</h2>
-                <span className="text-[11px] font-semibold text-[var(--dl-ink-muted)] tabular-nums">{formatDigits(yearlyPlans.length, digits)}</span>
-              </div>
-              {yearlyPlans.length === 0 ? (
-                <p className="py-6 text-center text-xs text-[var(--dl-ink-subtle)]">{t.noItemsLane}</p>
-              ) : (
-                <div className="space-y-2.5">
-                  {yearlyPlans.map((p) =>
-                    renderPlanCard(p, selectedYearId === p.id, () => {
-                      const next = selectedYearId === p.id ? null : p.id;
-                      setSelectedYearId(next);
-                      setSelectedMonthId(null);
-                      setSelectedWeekId(null);
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--dl-ink-muted)]">{t.monthly}</h2>
-                <span className="text-[11px] font-semibold text-[var(--dl-ink-muted)] tabular-nums">{formatDigits(visibleMonthly.length, digits)}</span>
-              </div>
-              {visibleMonthly.length === 0 ? (
-                <p className="py-6 text-center text-xs text-[var(--dl-ink-subtle)]">{t.noItemsLane}</p>
-              ) : (
-                <div className="space-y-2.5">
-                  {visibleMonthly.map((p) =>
-                    renderPlanCard(p, selectedMonthId === p.id, () => {
-                      const next = selectedMonthId === p.id ? null : p.id;
-                      setSelectedMonthId(next);
-                      setSelectedWeekId(null);
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--dl-ink-muted)]">{t.weekly}</h2>
-                <span className="text-[11px] font-semibold text-[var(--dl-ink-muted)] tabular-nums">{formatDigits(visibleWeekly.length, digits)}</span>
-              </div>
-              {visibleWeekly.length === 0 ? (
-                <p className="py-6 text-center text-xs text-[var(--dl-ink-subtle)]">{t.noItemsLane}</p>
-              ) : (
-                <div className="space-y-2.5">
-                  {visibleWeekly.map((p) =>
-                    renderPlanCard(p, selectedWeekId === p.id, () => {
-                      setSelectedWeekId(selectedWeekId === p.id ? null : p.id);
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--dl-ink-muted)]">{t.dailyCol}</h2>
-                <button
-                  type="button"
-                  onClick={() => openQuickAddWithDefaults({ scheduledDate: today, planId: activeFilterPlanId })}
-                  className="text-[11px] font-semibold text-[var(--dl-primary-text)] hover:underline"
-                >
-                  {t.addChildTask}
-                </button>
-              </div>
-              {visibleDailyTasks.length === 0 ? (
-                <p className="py-6 text-center text-xs text-[var(--dl-ink-subtle)]">{t.noTasksLane}</p>
-              ) : (
-                <div className="space-y-2">
-                  {visibleDailyTasks.map((tk) => (
-                    <TaskRow key={tk.id} task={tk} compact />
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {treeModalOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-6" role="dialog" aria-modal="true" aria-label={t.treeChartTitle}>
-              <div className="w-full max-w-4xl max-h-[88vh] flex flex-col rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-bg)] shadow-2xl overflow-hidden">
-                <div className="flex items-center justify-between gap-3 border-b border-[var(--dl-border)] bg-[var(--dl-surface)] px-5 py-4">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <GitBranch className="w-5 h-5 text-[var(--dl-primary)]" />
-                      <h2 className="text-base font-bold text-[var(--dl-ink)]">{t.treeChartTitle}</h2>
-                    </div>
-                    <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">{t.treeChartDesc}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setTreeModalOpen(false)}
-                    aria-label={t.closeTree}
-                    className="rounded-lg p-2 text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)]"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-                <div className="flex-1 overflow-y-auto p-5 space-y-4">
-                  {planTree.roots.length === 0 ? (
-                    <p className="py-10 text-center text-xs text-[var(--dl-ink-muted)]">{t.noItemsLane}</p>
-                  ) : (
-                    planTree.roots.map((root) => renderTreeNode(root, 0))
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+      {/* PlanTree removed per Dayline 2.0 Master Spec; hierarchical planning lives in Master Planner */}
 
       {/* SECTION 8: TIME-GROUPED DEADLINES */}
       {activeSection === 'deadlines' && (
@@ -1800,20 +1443,53 @@ export const PlanView: React.FC = () => {
               {grp.items.length === 0 ? (
                 <p className="py-2 text-xs text-[var(--dl-ink-subtle)]">{t.noDeadlines}</p>
               ) : (
-                <div className="divide-y divide-[var(--dl-border-soft)]">
+                <div className="space-y-2">
                   {grp.items.map((d) => (
-                    <div key={`${d.kind}-${d.id}`} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                    <SwipeableActionRow
+                      key={`${d.kind}-${d.id}`}
+                      testId={`deadline-row-${d.kind}-${d.id}`}
+                      itemLabel={d.title}
+                      onEdit={() => openDetail({ kind: d.kind, id: d.id })}
+                      onDelete={() => {
+                        if (d.kind === 'task') softDeleteTask(d.id);
+                        else if (d.kind === 'plan') deletePlan(d.id);
+                        else deleteProject(d.id);
+                      }}
+                      moreActions={[
+                        {
+                          id: 'duplicate',
+                          label: isFa ? 'کپی' : 'Duplicate',
+                          icon: <Copy className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            if (d.kind === 'task') duplicateTask(d.id);
+                            else if (d.kind === 'plan') duplicatePlan(d.id);
+                            else duplicateProject(d.id);
+                          },
+                        },
+                        {
+                          id: 'clear_deadline',
+                          label: isFa ? 'حذف ددلاین' : 'Clear Deadline',
+                          icon: <X className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            if (d.kind === 'task') updateTask(d.id, { deadline: null });
+                            else if (d.kind === 'plan') updatePlan(d.id, { deadline: null });
+                            else updateProject(d.id, { deadline: null });
+                          },
+                        },
+                      ]}
+                      surfaceClassName="flex items-center justify-between gap-3 border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] px-3 py-2.5 text-xs"
+                    >
                       <button
                         type="button"
                         onClick={() => openDetail({ kind: d.kind, id: d.id })}
-                        className="text-start font-semibold text-[var(--dl-ink)] hover:text-[var(--dl-primary-text)]"
+                        className="text-start font-semibold text-[var(--dl-ink)] hover:text-[var(--dl-primary-text)] min-w-0 flex-1 truncate"
                       >
                         {d.title}
                         <span className="ms-2 font-normal text-[var(--dl-ink-muted)]">
                           ({d.kind === 'task' ? t.kindTask : d.kind === 'plan' ? t.kindPlan : t.kindProject})
                         </span>
                       </button>
-                      <div className="text-end tabular-nums">
+                      <div className="text-end tabular-nums shrink-0">
                         <div className={d.isOverdue ? 'font-bold text-[var(--dl-danger)]' : 'text-[var(--dl-ink)]'}>
                           {formatDateLabel(d.deadline, calSys, digits, true, lang)}
                         </div>
@@ -1825,7 +1501,7 @@ export const PlanView: React.FC = () => {
                               : t.daysLeft(formatDigits(d.daysRemaining, digits))}
                         </div>
                       </div>
-                    </div>
+                    </SwipeableActionRow>
                   ))}
                 </div>
               )}
@@ -1858,7 +1534,22 @@ export const PlanView: React.FC = () => {
                     {goals.map((g) => {
                       const pct = Math.min(100, Math.round((g.currentCount / g.targetCount) * 100));
                       return (
-                        <div key={g.id} className="rounded-xl border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] p-3.5">
+                        <SwipeableActionRow
+                          key={g.id}
+                          testId={`season-goal-${g.id}`}
+                          itemLabel={g.title}
+                          onEdit={() => openDetail({ kind: 'seasonGoal', id: g.id })}
+                          onDelete={() => deleteSeasonGoal(g.id)}
+                          moreActions={[
+                            {
+                              id: 'plus_one',
+                              label: t.progressPlusOne,
+                              icon: <Plus className="w-3.5 h-3.5" />,
+                              onSelect: () => incrementSeasonGoal(g.id, 1),
+                            },
+                          ]}
+                          surfaceClassName="border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] p-3.5"
+                        >
                           <div className="flex items-center justify-between gap-2">
                             <button
                               type="button"
@@ -1890,7 +1581,7 @@ export const PlanView: React.FC = () => {
                               {t.progressPlusOne}
                             </button>
                           </div>
-                        </div>
+                        </SwipeableActionRow>
                       );
                     })}
                   </div>
@@ -1928,48 +1619,7 @@ export const PlanView: React.FC = () => {
         </div>
       )}
 
-      {/* SECTION 10: COACH (PRESERVED) */}
-      {activeSection === 'coach' && (
-        <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-[var(--dl-ink)] flex items-center gap-2">
-              <Lightbulb className="w-4 h-4 text-[var(--dl-primary)]" />
-              <span>{t.sections.coach}</span>
-            </h2>
-            <button type="button" onClick={openInsights} className="text-xs font-semibold text-[var(--dl-primary-text)] hover:underline">
-              {isFa ? 'تحلیل‌های کامل' : 'Open Analytics'}
-            </button>
-          </div>
-          {coachInsights.length === 0 ? (
-            <p className="py-8 text-center text-xs text-[var(--dl-ink-muted)]">
-              {isFa ? 'برنامه امروز شما کاملاً متعادل است!' : "Your schedule looks balanced and conflict-free."}
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {coachInsights.map((ins) => (
-                <div key={ins.id} className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-4 space-y-2">
-                  <div className="text-sm font-bold text-[var(--dl-ink)]">{ins.title}</div>
-                  <p className="text-xs text-[var(--dl-ink-muted)] leading-relaxed">{ins.message}</p>
-                  {ins.actionLabel && ins.actionTarget && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (ins.actionTarget === 'today') setActiveTab('today');
-                        else if (ins.actionTarget === 'insights') openInsights();
-                        else if (ins.actionTarget === 'workspace') setPlannerSection('inbox');
-                        else setPlannerSection('goals');
-                      }}
-                      className="text-xs font-semibold text-[var(--dl-primary-text)] hover:underline"
-                    >
-                      {ins.actionLabel}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      {/* Coach insights are centralized inside the Assistant view */}
 
       {/* SECTION 11: TEMPLATES (PRESERVED) */}
       {activeSection === 'templates' && (

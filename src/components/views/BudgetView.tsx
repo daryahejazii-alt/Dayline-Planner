@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   Check,
+  Copy,
   CreditCard,
   FileText,
   PiggyBank,
@@ -25,6 +26,7 @@ import {
 } from '../../core/planner';
 import type { CurrencyCode, FinancialAccount, MoneyEntry, Subscription } from '../../schema/dayline';
 import { getTranslations } from '../../i18n/translations';
+import { SwipeableActionRow } from '../shared/SwipeableActionRow';
 
 const BUDGET_COLOR_PRESETS = ['#142D50', '#27466B', '#2F6F5E', '#5D8FC2', '#C27D38', '#B85C5C', '#7D7496', '#3A7D8C'];
 
@@ -33,6 +35,7 @@ export const BudgetView: React.FC = () => {
     store,
     openDetail,
     addMoneyEntry,
+    duplicateMoneyEntry,
     deleteMoneyEntry,
     confirmScheduledMoneyEntry,
     updateMoneySettings,
@@ -700,7 +703,7 @@ export const BudgetView: React.FC = () => {
 
         {/* TRANSACTIONS LEDGER */}
         {subTab === 'transactions' && (
-          <div className="divide-y divide-[var(--dl-border-soft)]">
+          <div className="space-y-1.5">
             {summary.filteredEntries.length === 0 ? (
               <div className="py-8 text-center space-y-2.5">
                 <p className="text-xs text-[var(--dl-ink-muted)]">{t.noItems}</p>
@@ -719,7 +722,32 @@ export const BudgetView: React.FC = () => {
                 const entryCur = m.currency ?? baseCurrency;
                 const isScheduled = m.kind === 'scheduled' || m.confirmed === false;
                 return (
-                  <div key={m.id} className="flex items-center justify-between gap-3 py-3 text-xs">
+                  <SwipeableActionRow
+                    key={m.id}
+                    testId={`money-row-${m.id}`}
+                    itemLabel={m.title}
+                    onEdit={() => openDetail({ kind: 'money', id: m.id })}
+                    onDelete={() => deleteMoneyEntry(m.id)}
+                    moreActions={[
+                      {
+                        id: 'duplicate',
+                        label: lang === 'fa' ? 'کپی تراکنش' : 'Duplicate',
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onSelect: () => duplicateMoneyEntry(m.id),
+                      },
+                      ...(isScheduled
+                        ? [
+                            {
+                              id: 'confirm_paid',
+                              label: t.confirmPaidBtn,
+                              icon: <Check className="w-3.5 h-3.5" />,
+                              onSelect: () => confirmScheduledMoneyEntry(m.id),
+                            },
+                          ]
+                        : []),
+                    ]}
+                    surfaceClassName="flex items-center justify-between gap-3 border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] px-3 py-2.5 text-xs"
+                  >
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <span
                         className="h-2.5 w-2.5 rounded-full shrink-0"
@@ -799,7 +827,7 @@ export const BudgetView: React.FC = () => {
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                  </div>
+                  </SwipeableActionRow>
                 );
               })
             )}
@@ -966,9 +994,27 @@ export const BudgetView: React.FC = () => {
             {summary.scheduledPendingEntries.length > 0 && (
               <div className="space-y-2">
                 {summary.scheduledPendingEntries.map((entry) => (
-                  <div
+                  <SwipeableActionRow
                     key={entry.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3.5 py-2.5 text-xs"
+                    testId={`bill-row-${entry.id}`}
+                    itemLabel={entry.title}
+                    onEdit={() => openDetail({ kind: 'money', id: entry.id })}
+                    onDelete={() => deleteMoneyEntry(entry.id)}
+                    moreActions={[
+                      {
+                        id: 'duplicate',
+                        label: lang === 'fa' ? 'کپی قبض' : 'Duplicate',
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onSelect: () => duplicateMoneyEntry(entry.id),
+                      },
+                      {
+                        id: 'confirm_paid',
+                        label: t.confirmPaidBtn,
+                        icon: <Check className="w-3.5 h-3.5" />,
+                        onSelect: () => confirmScheduledMoneyEntry(entry.id),
+                      },
+                    ]}
+                    surfaceClassName="flex items-center justify-between gap-3 border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3.5 py-2.5 text-xs"
                   >
                     <button
                       type="button"
@@ -993,7 +1039,7 @@ export const BudgetView: React.FC = () => {
                         {t.confirmPaidBtn}
                       </button>
                     </div>
-                  </div>
+                  </SwipeableActionRow>
                 ))}
               </div>
             )}

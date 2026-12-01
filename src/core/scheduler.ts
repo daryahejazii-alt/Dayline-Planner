@@ -1,4 +1,5 @@
 import type {
+  AssistantMemory,
   ClassException,
   ClassSchedule,
   Medication,
@@ -6,6 +7,7 @@ import type {
   Task,
   UserPreferences,
 } from '../schema/dayline';
+import { addDaysIso } from './calendar';
 import {
   formatMinutesToHHMM,
   projectClassesForDateRange,
@@ -46,11 +48,31 @@ export interface WorkloadAnalysis {
   unfitTaskIds: string[];
 }
 
+export type AdaptiveRescheduleMode = 'lighter_day' | 'behind_schedule' | 'overdue_cleanup';
+
+export interface AdaptiveRescheduleChange {
+  taskId: string;
+  title: string;
+  action: 'move_tomorrow' | 'reschedule_today' | 'move_inbox';
+  fromDate: string | null;
+  toDate: string | null;
+  proposedStartTime: string | null;
+  proposedEndTime: string | null;
+  reason: string;
+}
+
+export interface AdaptiveRescheduleProposal {
+  mode: AdaptiveRescheduleMode;
+  summary: string;
+  changes: AdaptiveRescheduleChange[];
+}
+
 const PRIORITY_SCORE: Record<string, number> = {
   urgent: 400,
   high: 300,
   medium: 200,
   low: 100,
+  none: 50,
 };
 
 function isTaskImmutable(t: Task): boolean {
@@ -79,6 +101,7 @@ export function analyzeAndProposeSchedule(params: {
     UserPreferences,
     'workStartHour' | 'workEndHour' | 'dailyCapacityMinutes' | 'breakMinutesBetweenTasks'
   >;
+  assistantMemory?: Pick<AssistantMemory, 'peakFocusWindow'>;
 }): WorkloadAnalysis {
   const {
     dateIso,
@@ -89,6 +112,7 @@ export function analyzeAndProposeSchedule(params: {
     medications,
     medicationLogs,
     preferences,
+    assistantMemory,
   } = params;
 
   const workStart = Math.max(0, Math.min(22, preferences.workStartHour)) * 60;
@@ -149,7 +173,7 @@ export function analyzeAndProposeSchedule(params: {
 
   protectedSlots.sort((a, b) => a.startMinutes - b.startMinutes);
 
-  // Merge protected busy intervals with optional buffer
+  // Merge protected busy intervals
   const busy: Array<{ start: number; end: number }> = protectedSlots.map((p) => ({
     start: Math.max(workStart, p.startMinutes),
     end: Math.min(workEnd, p.endMinutes),
@@ -160,9 +184,9 @@ export function analyzeAndProposeSchedule(params: {
     0
   );
 
-  // Flexible pending tasks for today (or already timed non-protected tasks needing clean placement)
+  // Flexible pending tasks for today (exclude pure quick notes)
   const flexibleTasks = dayTasks
-    .filter((t) => t.status === 'pending' && !isTaskImmutable(t))
+    .filter((t) => t.status === 'pending' && t.kind !== 'note' && !isTaskImmutable(t))
     .slice();
 
   // Respect dependency DAG depth + priority + Main Three + deadline proximity
@@ -227,19 +251,55 @@ export function analyzeAndProposeSchedule(params: {
     unplaced.push(t);
   }
 
+  // Peak focus preference window start
+  const peakStartMap: Record<NonNullable<AssistantMemory['peakFocusWindow']>, number> = {
+    morning: Math.max(workStart, 8 * 60),
+    midday: Math.max(workStart, 11 * 60),
+    afternoon: Math.max(workStart, 13 * 60 + 30),
+    evening: Math.max(workStart, 17 * 60),
+  };
+  const preferredFocusStart = assistantMemory?.peakFocusWindow
+    ? peakStartMap[assistantMemory.peakFocusWindow]
+    : workStart;
+
+  const availableMinutes = Math.max(0, Math.min(preferences.dailyCapacityMinutes, workEnd - workStart) - protectedMinutes);
+  // Leave ~10% breathing room for unexpected friction when auto-packing unplaced tasks
+  const breathingCapMinutes = Math.max(60, Math.round(availableMinutes * 0.92));
+  let allocatedFlexMinutes = dayTasks
+    .filter((t) => t.startTime && t.status === 'pending' && !isTaskImmutable(t))
+    .reduce((s, t) => s + (t.estimatedMinutes || 30), 0);
+
   for (const t of unplaced) {
     const dur = Math.max(15, Math.min(240, t.estimatedMinutes || 30));
+    const isHighFocus = t.isMainThree || t.priority === 'urgent' || t.priority === 'high';
+    if (!isHighFocus && allocatedFlexMinutes + dur > breathingCapMinutes && unplaced.length > 2) {
+      unfitTaskIds.push(t.id);
+      continue;
+    }
+
     let placedStart: number | null = null;
-    for (let cursor = workStart; cursor + dur <= workEnd; cursor += 15) {
-      if (fitsSlot(cursor, cursor + dur)) {
-        placedStart = cursor;
-        break;
+    if (isHighFocus && preferredFocusStart + dur <= workEnd) {
+      for (let cursor = preferredFocusStart; cursor + dur <= workEnd; cursor += 15) {
+        if (fitsSlot(cursor, cursor + dur)) {
+          placedStart = cursor;
+          break;
+        }
       }
     }
+    if (placedStart === null) {
+      for (let cursor = workStart; cursor + dur <= workEnd; cursor += 15) {
+        if (fitsSlot(cursor, cursor + dur)) {
+          placedStart = cursor;
+          break;
+        }
+      }
+    }
+
     if (placedStart === null) {
       unfitTaskIds.push(t.id);
     } else {
       const placedEnd = placedStart + dur;
+      allocatedFlexMinutes += dur;
       busy.push({ start: placedStart, end: Math.min(workEnd, placedEnd + buffer) });
       proposals.push({
         taskId: t.id,
@@ -253,17 +313,16 @@ export function analyzeAndProposeSchedule(params: {
           ? 'Main Three priority placed in open focus window'
           : (t.blockedByIds?.length ?? 0) > 0
             ? 'Ordered after prerequisite tasks'
-            : 'Placed in conflict-free window with break buffer',
+            : 'Placed in conflict-free window with breathing-room buffer',
       });
     }
   }
 
-  const availableMinutes = Math.max(0, Math.min(preferences.dailyCapacityMinutes, workEnd - workStart) - protectedMinutes);
   const scheduledTaskMinutes = dayTasks
     .filter((t) => t.startTime && t.status === 'pending' && !isTaskImmutable(t))
     .reduce((s, t) => s + (t.estimatedMinutes || 30), 0);
   const unscheduledTaskMinutes = dayTasks
-    .filter((t) => !t.startTime && t.status === 'pending')
+    .filter((t) => !t.startTime && t.kind !== 'note' && t.status === 'pending')
     .reduce((s, t) => s + (t.estimatedMinutes || 30), 0);
   const totalRequiredMinutes = scheduledTaskMinutes + unscheduledTaskMinutes;
   const overloadedMinutes = Math.max(0, totalRequiredMinutes - availableMinutes);
@@ -280,5 +339,153 @@ export function analyzeAndProposeSchedule(params: {
     protectedSlots,
     proposals,
     unfitTaskIds,
+  };
+}
+
+/**
+ * Generates adaptive recovery & workload balancing proposals without altering protected blocks
+ * (Classes, Medications, Appointments, Hard Deadlines, Locked tasks stay untouched).
+ */
+export function proposeAdaptiveReschedule(params: {
+  mode: AdaptiveRescheduleMode;
+  dateIso: string;
+  nowHHMM?: string;
+  tasks: Task[];
+  classes: ClassSchedule[];
+  classExceptions: ClassException[];
+  medications: Medication[];
+  medicationLogs: MedicationLog[];
+  preferences: Pick<
+    UserPreferences,
+    'workStartHour' | 'workEndHour' | 'dailyCapacityMinutes' | 'breakMinutesBetweenTasks' | 'language'
+  >;
+}): AdaptiveRescheduleProposal {
+  const {
+    mode,
+    dateIso,
+    nowHHMM = '09:00',
+    tasks,
+    classes,
+    classExceptions,
+    medications,
+    medicationLogs,
+    preferences,
+  } = params;
+  const isFa = preferences.language === 'fa';
+  const tomorrow = addDaysIso(dateIso, 1);
+  const active = tasks.filter((t) => !t.deletedAt && !t.archivedAt && t.status === 'pending' && t.kind !== 'note');
+
+  if (mode === 'overdue_cleanup') {
+    const overdue = active
+      .filter((t) => t.scheduledDate && t.scheduledDate < dateIso && !isTaskImmutable(t))
+      .sort((a, b) => (PRIORITY_SCORE[b.priority] ?? 200) - (PRIORITY_SCORE[a.priority] ?? 200));
+
+    const changes: AdaptiveRescheduleChange[] = overdue.slice(0, 6).map((t, idx) => {
+      const keepUrgent = idx < 3 && (t.priority === 'urgent' || t.priority === 'high' || t.isMainThree);
+      return {
+        taskId: t.id,
+        title: t.title,
+        action: keepUrgent ? 'reschedule_today' : 'move_tomorrow',
+        fromDate: t.scheduledDate,
+        toDate: keepUrgent ? dateIso : tomorrow,
+        proposedStartTime: null,
+        proposedEndTime: null,
+        reason: keepUrgent
+          ? isFa ? 'اولویت بالا: انتقال به برنامه امروز' : 'High-priority overdue item moved to today'
+          : isFa ? 'پاک‌سازی بار معوق: انتقال بدون فشار به فردا' : 'Deferred cleanly to tomorrow to keep today sustainable',
+      };
+    });
+
+    return {
+      mode,
+      summary: changes.length === 0
+        ? (isFa ? 'هیچ کار معوق انعطاف‌پذیری پیدا نشد.' : 'No flexible overdue items need triage.')
+        : (isFa ? `${changes.length} کار معوق برای بازتنظیم بدون فشار آماده شد.` : `Prepared clean recovery plan for ${changes.length} overdue tasks.`),
+      changes,
+    };
+  }
+
+  if (mode === 'lighter_day') {
+    const todayFlex = active
+      .filter((t) => t.scheduledDate === dateIso && !isTaskImmutable(t) && !t.isMainThree)
+      .sort((a, b) => (PRIORITY_SCORE[a.priority] ?? 200) - (PRIORITY_SCORE[b.priority] ?? 200));
+    // Move lower-priority half (at least 1, up to 4) to tomorrow
+    const moveCount = Math.min(4, Math.max(todayFlex.length > 1 ? 1 : 0, Math.ceil(todayFlex.length * 0.45)));
+    const targets = todayFlex.slice(0, moveCount);
+    const changes: AdaptiveRescheduleChange[] = targets.map((t) => ({
+      taskId: t.id,
+      title: t.title,
+      action: 'move_tomorrow',
+      fromDate: t.scheduledDate,
+      toDate: tomorrow,
+      proposedStartTime: null,
+      proposedEndTime: null,
+      reason: isFa
+        ? 'انتقال به فردا برای ایجاد فضای تنفس در برنامه امروز'
+        : 'Shifted to tomorrow to create breathing room today',
+    }));
+
+    return {
+      mode,
+      summary: changes.length === 0
+        ? (isFa ? 'فقط کارهای ضروری یا قفل‌شده در برنامه امروز باقی مانده‌اند.' : 'Only core Main Three or protected items remain today.')
+        : (isFa ? `پیشنهاد انتقال ${changes.length} کار سبک‌تر به فردا.` : `Suggested deferring ${changes.length} flexible items to tomorrow for a lighter day.`),
+      changes,
+    };
+  }
+
+  // 'behind_schedule': re-slot remaining today tasks starting after current time
+  const nowMin = Math.max(preferences.workStartHour * 60, timeToMinutes(nowHHMM) + 15);
+  const effectiveStartHour = Math.min(22, Math.floor(nowMin / 60));
+  const analysis = analyzeAndProposeSchedule({
+    dateIso,
+    nowHHMM,
+    tasks: active.map((t) =>
+      t.scheduledDate === dateIso && !isTaskImmutable(t) && t.startTime && timeToMinutes(t.startTime) < nowMin
+        ? { ...t, startTime: null, endTime: null }
+        : t
+    ),
+    classes,
+    classExceptions,
+    medications,
+    medicationLogs,
+    preferences: {
+      ...preferences,
+      workStartHour: effectiveStartHour,
+    },
+  });
+
+  const changes: AdaptiveRescheduleChange[] = [
+    ...analysis.proposals.map((p) => ({
+      taskId: p.taskId,
+      title: p.title,
+      action: 'reschedule_today' as const,
+      fromDate: dateIso,
+      toDate: dateIso,
+      proposedStartTime: p.proposedStartTime,
+      proposedEndTime: p.proposedEndTime,
+      reason: isFa ? `زمان‌بندی مجدد برای باقی‌مانده روز (${p.proposedStartTime})` : `Re-slotted cleanly into remaining day (${p.proposedStartTime})`,
+    })),
+    ...analysis.unfitTaskIds.slice(0, 4).map((id) => {
+      const t = active.find((x) => x.id === id);
+      return {
+        taskId: id,
+        title: t?.title ?? 'Task',
+        action: 'move_tomorrow' as const,
+        fromDate: dateIso,
+        toDate: tomorrow,
+        proposedStartTime: null,
+        proposedEndTime: null,
+        reason: isFa ? 'زمان باقی‌مانده امروز پر است؛ انتقال به فردا' : 'Remaining hours today are full; shifted to tomorrow',
+      };
+    }),
+  ];
+
+  return {
+    mode,
+    summary: changes.length === 0
+      ? (isFa ? 'برنامه باقی‌مانده امروز تداخلی ندارد.' : 'Remaining schedule today has no slipping blocks.')
+      : (isFa ? `بازچینی ${changes.length} کار برای بازیابی آرام باقی‌مانده روز.` : `Rebalanced ${changes.length} tasks around your remaining hours today.`),
+    changes,
   };
 }

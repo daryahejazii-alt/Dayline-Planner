@@ -375,7 +375,7 @@ export const CalendarView: React.FC = () => {
               {isRtl ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
             </button>
 
-            <h1 className="ms-2 text-base sm:text-lg font-bold text-[var(--dl-ink)] tabular-nums">
+            <h1 className="ms-2 font-editorial text-lg sm:text-xl font-bold text-[var(--dl-ink)] tabular-nums">
               {viewMode === 'month'
                 ? formatDigits(monthGrid.title, digits)
                 : viewMode === 'year'
@@ -624,6 +624,23 @@ export const CalendarView: React.FC = () => {
                 );
               })}
             </div>
+
+            {healthSettings.cycleTrackingEnabled && healthSettings.showCycleOnCalendar && !healthSettings.hideCycleDetailsPrivacy && (
+              <div className="mt-3 pt-2.5 border-t border-[var(--dl-border-soft)] flex flex-wrap items-center gap-4 text-[11px] text-[var(--dl-ink-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-rose-500" />
+                  <span>{isFa ? 'دوره ثبت‌شده' : 'Logged cycle day'}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full border border-dashed border-rose-400" />
+                  <span>{isFa ? 'پیش‌بینی دوره' : 'Predicted cycle window'}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                  <span>{isFa ? 'تمرین ورزشی' : 'Workout logged'}</span>
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Selected Day Drawer Panel */}

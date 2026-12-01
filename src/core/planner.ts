@@ -16,9 +16,11 @@ import type {
   MoneyEntry,
   MoneySettings,
   Plan,
+  Priority,
   Project,
   Subtask,
   Task,
+  TaskSortMode,
 } from '../schema/dayline';
 import { addDaysIso, diffDaysIso, formatDigits, getWeekday } from './calendar';
 
@@ -847,7 +849,7 @@ export function buildHourlyTimeline(
 function parseHexRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '').trim();
   const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
-  if (!/^[0-9a-fA-F]{6}$/.test(full)) return [20, 45, 80];
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return [25, 59, 96];
   return [
     parseInt(full.slice(0, 2), 16),
     parseInt(full.slice(2, 4), 16),
@@ -864,6 +866,8 @@ function mixHex(rgbA: [number, number, number], rgbB: [number, number, number], 
 
 export interface AccentPalette {
   primary: string;
+  secondary: string;
+  softBlue: string;
   primaryHover: string;
   primarySoft: string;
   primarySoftInk: string;
@@ -873,26 +877,103 @@ export interface AccentPalette {
 export function buildAccentPalette(accentHex: string, isDark: boolean): AccentPalette {
   const base = parseHexRgb(accentHex);
   const white: [number, number, number] = [255, 255, 255];
-  const darkSurface: [number, number, number] = [19, 30, 48];
-  const black: [number, number, number] = [11, 18, 30];
+  const darkSurface: [number, number, number] = [20, 34, 53];
+  const black: [number, number, number] = [13, 23, 38];
 
   if (isDark) {
     return {
-      primary: mixHex(base, white, 0.16),
-      primaryHover: mixHex(base, white, 0.24),
-      primarySoft: mixHex(darkSurface, base, 0.28),
-      primarySoftInk: mixHex(base, white, 0.72),
-      primaryText: mixHex(base, white, 0.56),
+      primary: mixHex(base, white, 0.28),
+      secondary: mixHex(base, white, 0.42),
+      softBlue: mixHex(base, white, 0.58),
+      primaryHover: mixHex(base, white, 0.36),
+      primarySoft: mixHex(darkSurface, base, 0.34),
+      primarySoftInk: mixHex(base, white, 0.78),
+      primaryText: mixHex(base, white, 0.62),
     };
   }
 
   return {
     primary: mixHex(base, black, 0),
-    primaryHover: mixHex(base, black, 0.18),
+    secondary: mixHex(base, white, 0.24),
+    softBlue: mixHex(base, white, 0.56),
+    primaryHover: mixHex(base, black, 0.16),
     primarySoft: mixHex(white, base, 0.12),
-    primarySoftInk: mixHex(base, black, 0.28),
-    primaryText: mixHex(base, black, 0.14),
+    primarySoftInk: mixHex(base, black, 0.24),
+    primaryText: mixHex(base, black, 0.1),
   };
+}
+
+// ---------- Priority Flags & Non-Destructive Task Sorting ----------
+
+export type PriorityFlagTier = 'red' | 'yellow' | 'blue' | 'none';
+
+export function getPriorityFlagTier(priority: Priority): PriorityFlagTier {
+  if (priority === 'urgent' || priority === 'high') return 'red';
+  if (priority === 'medium') return 'yellow';
+  if (priority === 'low') return 'blue';
+  return 'none';
+}
+
+export const PRIORITY_SORT_WEIGHT: Record<Priority, number> = {
+  urgent: 5,
+  high: 4,
+  medium: 3,
+  low: 2,
+  none: 1,
+};
+
+export function sortTasksByMode(tasks: Task[], mode: TaskSortMode): Task[] {
+  const list = tasks.slice();
+  list.sort((a, b) => {
+    // Keep completed / won't do items gently below active pending items when sorting by priority
+    if (mode === 'priority') {
+      const aDone = a.status !== 'pending' ? 1 : 0;
+      const bDone = b.status !== 'pending' ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+      const pw = (PRIORITY_SORT_WEIGHT[b.priority] ?? 3) - (PRIORITY_SORT_WEIGHT[a.priority] ?? 3);
+      if (pw !== 0) return pw;
+      return a.sortOrder - b.sortOrder;
+    }
+    if (mode === 'manual') {
+      return a.sortOrder - b.sortOrder;
+    }
+    if (mode === 'due_date') {
+      const ad = a.deadline || a.scheduledDate || '9999-12-31';
+      const bd = b.deadline || b.scheduledDate || '9999-12-31';
+      const cmp = ad.localeCompare(bd);
+      if (cmp !== 0) return cmp;
+      return a.sortOrder - b.sortOrder;
+    }
+    if (mode === 'scheduled_time') {
+      const at = a.startTime || '99:99';
+      const bt = b.startTime || '99:99';
+      const cmp = at.localeCompare(bt);
+      if (cmp !== 0) return cmp;
+      return a.sortOrder - b.sortOrder;
+    }
+    if (mode === 'created') {
+      return b.updatedAt.localeCompare(a.updatedAt);
+    }
+    if (mode === 'alphabetical') {
+      return a.title.localeCompare(b.title);
+    }
+    return a.sortOrder - b.sortOrder;
+  });
+  return list;
+}
+
+export function computeReorderedSortOrders(
+  orderedVisibleIds: string[],
+  allTasks: Task[]
+): Array<{ id: string; sortOrder: number }> {
+  const taskMap = new Map(allTasks.map((t) => [t.id, t]));
+  const existingOrders = orderedVisibleIds
+    .map((id) => taskMap.get(id)?.sortOrder ?? 1000)
+    .sort((a, b) => a - b);
+  return orderedVisibleIds.map((id, idx) => ({
+    id,
+    sortOrder: existingOrders[idx] ?? (idx + 1) * 100,
+  }));
 }
 
 // ---------- Task Dependency DAG Engine ----------
@@ -1016,13 +1097,14 @@ export function computeHabitStats(
     }
   }
 
-  const targetVal = habit.habitType === 'numeric' ? Math.max(1, habit.targetValue ?? 1) : 1;
+  const isTargetBased = habit.habitType === 'numeric' || habit.habitType === 'duration';
+  const targetVal = isTargetBased ? Math.max(1, habit.targetValue ?? (habit.habitType === 'duration' ? 20 : 1)) : 1;
   const restWeekdays = new Set(habit.restWeekdays ?? []);
 
   const isCompletedOn = (dateIso: string): boolean => {
     const log = logByDate.get(dateIso);
     if (!log || log.isRestDay) return false;
-    if (habit.habitType === 'numeric') {
+    if (isTargetBased) {
       return (log.value ?? (log.completed ? targetVal : 0)) >= targetVal || log.completed;
     }
     return log.completed;

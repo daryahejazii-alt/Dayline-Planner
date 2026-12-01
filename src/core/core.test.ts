@@ -36,9 +36,18 @@ import {
   computeTaskDurationRollup,
   predictMenstrualCycleWindows,
   parseManualHealthImport,
+  getPriorityFlagTier,
+  sortTasksByMode,
+  computeReorderedSortOrders,
 } from './planner';
 import { DaylineStoreSchema, DEFAULT_PLANNER_MODULES } from '../schema/dayline';
-import { analyzeAndProposeSchedule } from './scheduler';
+import { analyzeAndProposeSchedule, proposeAdaptiveReschedule } from './scheduler';
+import { parseQuickCapture } from './nlp';
+import {
+  buildNotificationCenterItems,
+  buildPermittedAssistantContext,
+  generateLocalAssistantReply,
+} from './assistantEngine';
 import { exportDaylineToICS, parseICSFileToEvents } from './ics';
 import {
   mergeTaskVersions,
@@ -703,5 +712,126 @@ test('Task duration rollups, menstrual prediction, manual health import, and sch
   assert.equal(reparsed.exerciseLogs.length, 0);
   assert.equal(reparsed.menstrualCycles.length, 0);
 });
+
+test('Dayline 2.0 priority flags, non-destructive sort modes, drag reorder preservation, and duration habits', () => {
+  assert.equal(getPriorityFlagTier('urgent'), 'red');
+  assert.equal(getPriorityFlagTier('high'), 'red');
+  assert.equal(getPriorityFlagTier('medium'), 'yellow');
+  assert.equal(getPriorityFlagTier('low'), 'blue');
+  assert.equal(getPriorityFlagTier('none'), 'none');
+
+  const seed = createInitialSeedStore('dev-sort');
+  const tA: Task = { ...seed.tasks[0], id: 'ta', title: 'Beta task', priority: 'low', sortOrder: 100, status: 'pending', startTime: '14:00' };
+  const tB: Task = { ...seed.tasks[0], id: 'tb', title: 'Alpha task', priority: 'urgent', sortOrder: 200, status: 'pending', startTime: '09:00' };
+  const tC: Task = { ...seed.tasks[0], id: 'tc', title: 'Gamma task', priority: 'none', sortOrder: 300, status: 'pending', startTime: null };
+
+  const byPriority = sortTasksByMode([tA, tB, tC], 'priority');
+  assert.deepEqual(byPriority.map((t) => t.id), ['tb', 'ta', 'tc']);
+
+  const byAlpha = sortTasksByMode([tA, tB, tC], 'alphabetical');
+  assert.deepEqual(byAlpha.map((t) => t.id), ['tb', 'ta', 'tc']);
+
+  const byTime = sortTasksByMode([tA, tB, tC], 'scheduled_time');
+  assert.deepEqual(byTime.map((t) => t.id), ['tb', 'ta', 'tc']);
+
+  // Dragging tc to top updates sortOrder without overwriting priority or switching sort mode
+  const reordered = computeReorderedSortOrders(['tc', 'tb', 'ta'], [tA, tB, tC]);
+  assert.equal(reordered[0].id, 'tc');
+  assert.equal(reordered[0].sortOrder, 100);
+  assert.equal(reordered[2].sortOrder, 300);
+
+  // Duration habit test
+  const durHabit: Habit = {
+    id: 'h-dur',
+    title: 'Deep Reading',
+    frequency: 'daily',
+    targetPerWeek: 7,
+    habitType: 'duration',
+    targetValue: 30,
+    unit: 'min',
+    restWeekdays: [],
+    tagIds: [],
+    color: '#193B60',
+    archivedAt: null,
+    version: 1,
+    updatedAt: '2026-11-27T00:00:00Z',
+    deletedAt: null,
+  };
+  const durLogs: HabitLog[] = [
+    { id: 'hl-d1', habitId: 'h-dur', date: '2026-11-27', completed: true, value: 35, isRestDay: false, version: 1, updatedAt: '2026-11-27T00:00:00Z', deletedAt: null },
+  ];
+  const durStats = computeHabitStats(durHabit, durLogs, '2026-11-27');
+  assert.equal(durStats.todayCompleted, true);
+  assert.equal(durStats.todayValue, 35);
+  assert.equal(durStats.currentStreak, 1);
+});
+
+test('Quick Capture parser, Assistant privacy boundary, adaptive reschedule, and notifications', () => {
+  const p1 = parseQuickCapture('Submit thesis draft tomorrow 10:30 45m !high', '2026-11-27', 'en');
+  assert.equal(p1.title, 'Submit thesis draft');
+  assert.equal(p1.scheduledDate, '2026-11-28');
+  assert.equal(p1.startTime, '10:30');
+  assert.equal(p1.endTime, '11:15');
+  assert.equal(p1.estimatedMinutes, 45);
+  assert.equal(p1.priority, 'high');
+  assert.equal(p1.kind, 'task');
+
+  const pNote = parseQuickCapture('note: Remember API rate limit window', '2026-11-27', 'en');
+  assert.equal(pNote.kind, 'note');
+  assert.equal(pNote.title, 'Remember API rate limit window');
+
+  const pFa = parseQuickCapture('رویداد: جلسه تیم فردا ۱۴:۰۰ ۳۰ دقیقه فوری', '2026-11-27', 'fa');
+  assert.equal(pFa.kind, 'appointment');
+  assert.equal(pFa.scheduledDate, '2026-11-28');
+  assert.equal(pFa.startTime, '14:00');
+  assert.equal(pFa.estimatedMinutes, 30);
+  assert.equal(pFa.priority, 'urgent');
+
+  const store = createInitialSeedStore('dev-ai');
+  // Health & Finance MUST be off by default and excluded from assistant context
+  assert.equal(store.preferences.assistantDataAccess.health, false);
+  assert.equal(store.preferences.assistantDataAccess.finance, false);
+
+  const restrictedCtx = buildPermittedAssistantContext(store, '2026-11-27');
+  assert.equal('health' in restrictedCtx, false);
+  assert.equal('finance' in restrictedCtx, false);
+  assert.equal('tasks' in restrictedCtx, true);
+
+  const unlockedStore = {
+    ...store,
+    preferences: {
+      ...store.preferences,
+      assistantDataAccess: { ...store.preferences.assistantDataAccess, health: true, finance: true },
+    },
+  };
+  const unlockedCtx = buildPermittedAssistantContext(unlockedStore, '2026-11-27');
+  assert.equal('health' in unlockedCtx, true);
+  assert.equal('finance' in unlockedCtx, true);
+
+  // Adaptive reschedule respects protected & Main Three tasks
+  const todayStr = store.tasks.find((t) => !t.deletedAt && t.scheduledDate)?.scheduledDate ?? '2026-11-27';
+  const lighter = proposeAdaptiveReschedule({
+    mode: 'lighter_day',
+    dateIso: todayStr,
+    tasks: store.tasks,
+    classes: store.classes,
+    classExceptions: store.classExceptions,
+    medications: store.medications,
+    medicationLogs: store.medicationLogs,
+    preferences: store.preferences,
+  });
+  for (const ch of lighter.changes) {
+    const tk = store.tasks.find((t) => t.id === ch.taskId)!;
+    assert.equal(tk.protected, false);
+    assert.equal(tk.isMainThree, false);
+  }
+
+  const assistantRes = generateLocalAssistantReply('Make today a lighter day', store, todayStr);
+  assert.ok(assistantRes.reply.length > 0);
+
+  const notifs = buildNotificationCenterItems(store, todayStr, '12:00');
+  assert.ok(Array.isArray(notifs));
+});
+
 
 

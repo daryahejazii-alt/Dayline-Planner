@@ -25,6 +25,7 @@ import {
 } from '../../core/calendar';
 import { projectClassesForDateRange, projectMedicationDosesForDate } from '../../core/planner';
 import type { ClassSessionSlot, Medication, ReusableList, TagSection } from '../../schema/dayline';
+import { SwipeableActionRow } from '../shared/SwipeableActionRow';
 
 const TAG_COLORS = ['#142D50', '#27466B', '#2F6F5E', '#A87022', '#A94429', '#4A6FA5', '#7D7496'];
 
@@ -306,7 +307,7 @@ export const TagsManagerView: React.FC = () => {
 };
 
 export const ClassesModuleView: React.FC = () => {
-  const { store, openDetail, createClass, deleteClass, upsertClassException } = useDayline();
+  const { store, openDetail, createClass, duplicateClass, deleteClass, upsertClassException } = useDayline();
   const today = todayIso();
 
   const [title, setTitle] = useState('');
@@ -327,6 +328,14 @@ export const ClassesModuleView: React.FC = () => {
   const [exLocation, setExLocation] = useState('');
   const [exNote, setExNote] = useState('');
 
+  const upcomingProjected = useMemo(
+    () =>
+      store
+        ? projectClassesForDateRange(store.classes, store.classExceptions, today, `${today.slice(0, 4)}-12-31`).slice(0, 10)
+        : [],
+    [store, today]
+  );
+
   if (!store) return null;
   const lang = store.preferences.language;
   const isFa = lang === 'fa';
@@ -334,11 +343,6 @@ export const ClassesModuleView: React.FC = () => {
   const calSys = store.preferences.primaryCalendar;
   const weekdays = getOrderedWeekdays(store.preferences.firstDayOfWeek);
   const activeClasses = store.classes.filter((c) => !c.deletedAt);
-
-  const upcomingProjected = useMemo(
-    () => projectClassesForDateRange(store.classes, store.classExceptions, today, `${today.slice(0, 4)}-12-31`).slice(0, 10),
-    [store.classes, store.classExceptions, today]
-  );
 
   const handleAddCourse = (e: React.FormEvent) => {
     e.preventDefault();
@@ -528,7 +532,22 @@ export const ClassesModuleView: React.FC = () => {
           ) : (
             <div className="space-y-3">
               {activeClasses.map((cls) => (
-                <div key={cls.id} className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 space-y-2">
+                <SwipeableActionRow
+                  key={cls.id}
+                  testId={`class-card-${cls.id}`}
+                  itemLabel={cls.title}
+                  onEdit={() => openDetail({ kind: 'class', id: cls.id })}
+                  onDelete={() => deleteClass(cls.id)}
+                  moreActions={[
+                    {
+                      id: 'duplicate',
+                      label: isFa ? 'کپی کلاس' : 'Duplicate',
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onSelect: () => duplicateClass(cls.id),
+                    },
+                  ]}
+                  surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 space-y-2"
+                >
                   <div className="flex items-start justify-between gap-2">
                     <button
                       type="button"
@@ -565,7 +584,7 @@ export const ClassesModuleView: React.FC = () => {
                       </span>
                     ))}
                   </div>
-                </div>
+                </SwipeableActionRow>
               ))}
             </div>
           )}
@@ -689,7 +708,7 @@ export const ClassesModuleView: React.FC = () => {
 };
 
 export const MedicineModuleView: React.FC = () => {
-  const { store, openDetail, createMedication, deleteMedication, logMedicationDose } = useDayline();
+  const { store, openDetail, createMedication, duplicateMedication, deleteMedication, logMedicationDose } = useDayline();
   const today = todayIso();
 
   const [name, setName] = useState('');
@@ -763,9 +782,27 @@ export const MedicineModuleView: React.FC = () => {
           ) : (
             <div className="space-y-2.5">
               {todayDoses.map((dose) => (
-                <div
+                <SwipeableActionRow
                   key={dose.doseKey}
-                  className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 flex flex-wrap items-center justify-between gap-3"
+                  testId={`dose-row-${dose.doseKey}`}
+                  itemLabel={dose.medication.name}
+                  onEdit={() => openDetail({ kind: 'medication', id: dose.medication.id })}
+                  onDelete={() => deleteMedication(dose.medication.id)}
+                  moreActions={[
+                    {
+                      id: 'duplicate',
+                      label: isFa ? 'کپی دارو' : 'Duplicate Medication',
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onSelect: () => duplicateMedication(dose.medication.id),
+                    },
+                    {
+                      id: 'taken',
+                      label: isFa ? 'ثبت مصرف شد' : 'Mark Taken',
+                      icon: <Check className="w-3.5 h-3.5" />,
+                      onSelect: () => logMedicationDose(dose.medication.id, dose.date, dose.scheduledTime, 'taken'),
+                    },
+                  ]}
+                  surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 flex flex-wrap items-center justify-between gap-3"
                 >
                   <button
                     type="button"
@@ -835,7 +872,7 @@ export const MedicineModuleView: React.FC = () => {
                       {isFa ? 'رد شد' : 'Skipped'}
                     </button>
                   </div>
-                </div>
+                </SwipeableActionRow>
               ))}
             </div>
           )}
@@ -951,7 +988,22 @@ export const MedicineModuleView: React.FC = () => {
                 {isFa ? 'لیست یادآورهای فعال' : 'Active Reminders'}
               </div>
               {activeMeds.map((m) => (
-                <div key={m.id} className="flex items-center justify-between rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs">
+                <SwipeableActionRow
+                  key={m.id}
+                  testId={`med-row-${m.id}`}
+                  itemLabel={m.name}
+                  onEdit={() => openDetail({ kind: 'medication', id: m.id })}
+                  onDelete={() => deleteMedication(m.id)}
+                  moreActions={[
+                    {
+                      id: 'duplicate',
+                      label: isFa ? 'کپی دارو' : 'Duplicate',
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onSelect: () => duplicateMedication(m.id),
+                    },
+                  ]}
+                  surfaceClassName="flex items-center justify-between border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs"
+                >
                   <button
                     type="button"
                     onClick={() => openDetail({ kind: 'medication', id: m.id })}
@@ -971,7 +1023,7 @@ export const MedicineModuleView: React.FC = () => {
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
-                </div>
+                </SwipeableActionRow>
               ))}
             </div>
           )}
@@ -1173,7 +1225,28 @@ export const ListsModuleView: React.FC = () => {
             const newSecVal = itemSectionByList[list.id] ?? '';
 
             return (
-              <div key={list.id} className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3 flex flex-col justify-between">
+              <SwipeableActionRow
+                key={list.id}
+                testId={`list-card-${list.id}`}
+                itemLabel={list.title}
+                onEdit={() => openDetail({ kind: 'list', id: list.id })}
+                onDelete={() => deleteReusableList(list.id)}
+                moreActions={[
+                  {
+                    id: 'duplicate',
+                    label: isFa ? 'کپی لیست' : 'Duplicate',
+                    icon: <Copy className="w-3.5 h-3.5" />,
+                    onSelect: () => duplicateReusableList(list.id),
+                  },
+                  {
+                    id: 'reset_checks',
+                    label: isFa ? 'بازنشانی تیک‌ها' : 'Reset Checks',
+                    icon: <RotateCcw className="w-3.5 h-3.5" />,
+                    onSelect: () => resetReusableListChecks(list.id),
+                  },
+                ]}
+                surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3 flex flex-col justify-between h-full"
+              >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2 border-b border-[var(--dl-border-soft)] pb-2.5">
                     <button
@@ -1323,7 +1396,7 @@ export const ListsModuleView: React.FC = () => {
                     <CheckSquare className="w-4 h-4" />
                   </button>
                 </form>
-              </div>
+              </SwipeableActionRow>
             );
           })
         )}

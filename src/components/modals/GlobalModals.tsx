@@ -8,14 +8,17 @@ import {
   Sparkles,
   Search,
   Square,
+  Wand2,
   X,
 } from 'lucide-react';
 import { useDayline, type QuickAddEntityType } from '../../state/DaylineContext';
 import { formatDateLabel, formatDigits, todayIso } from '../../core/calendar';
+import { parseQuickCapture } from '../../core/nlp';
 import { getTranslations } from '../../i18n/translations';
 import type {
   AIDraft,
   ExerciseLog,
+  Habit,
   Medication,
   MenstrualCycleLog,
   PlanLevel,
@@ -30,21 +33,24 @@ import { UniversalDetailSheet } from './UniversalDetailSheet';
 
 export { UniversalDetailSheet, UniversalDetailSheet as TaskDetailDrawer };
 
+const QUICK_ADD_DRAFT_KEY = 'dayline_quick_add_draft_v2';
+
 const PRIMARY_TYPES: Array<{ id: QuickAddEntityType; en: string; fa: string }> = [
   { id: 'task', en: 'Task', fa: 'تسک' },
   { id: 'appointment', en: 'Event', fa: 'رویداد' },
-  { id: 'expense', en: 'Expense', fa: 'هزینه' },
-  { id: 'income', en: 'Income', fa: 'درآمد' },
   { id: 'project', en: 'Project', fa: 'پروژه' },
+  { id: 'note', en: 'Note', fa: 'یادداشت' },
 ];
 
 const MORE_TYPES: Array<{ id: QuickAddEntityType; en: string; fa: string }> = [
+  { id: 'habit', en: 'Habit', fa: 'عادت' },
   { id: 'goal', en: 'Goal / Plan', fa: 'هدف / برنامه' },
+  { id: 'expense', en: 'Expense', fa: 'هزینه' },
+  { id: 'income', en: 'Income', fa: 'درآمد' },
   { id: 'class', en: 'Class', fa: 'کلاس' },
   { id: 'medication', en: 'Medication', fa: 'دارو' },
   { id: 'exercise', en: 'Exercise', fa: 'ورزش' },
   { id: 'cycle', en: 'Cycle Log', fa: 'چرخه قاعدگی' },
-  { id: 'habit', en: 'Habit', fa: 'عادت' },
   { id: 'list', en: 'List', fa: 'لیست' },
 ];
 
@@ -69,6 +75,7 @@ export const QuickAddModal: React.FC = () => {
 
   const [entityType, setEntityType] = useState<QuickAddEntityType>('task');
   const [moreOpen, setMoreOpen] = useState(false);
+  const [quickCaptureText, setQuickCaptureText] = useState('');
 
   // Shared primary title / name
   const [title, setTitle] = useState('');
@@ -117,16 +124,50 @@ export const QuickAddModal: React.FC = () => {
 
   // Habit fields
   const [habitFreq, setHabitFreq] = useState<'daily' | 'weekdays' | 'custom'>('daily');
+  const [habitType, setHabitType] = useState<Habit['habitType']>('boolean');
+  const [habitTargetValue, setHabitTargetValue] = useState(20);
 
   // List fields
   const [listKind, setListKind] = useState<ReusableList['kind']>('checklist');
+
+  // Note text
+  const [noteBody, setNoteBody] = useState('');
 
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!quickAddOpen) return;
+    const hasDefaults = Boolean(
+      quickAddDefaults?.defaultType ||
+        quickAddDefaults?.kind ||
+        quickAddDefaults?.startTime ||
+        quickAddDefaults?.planId ||
+        quickAddDefaults?.projectId ||
+        quickAddDefaults?.bucket
+    );
+    let restoredDraft: {
+      entityType?: QuickAddEntityType;
+      title?: string;
+      quickCaptureText?: string;
+      noteBody?: string;
+      moneyAmount?: string;
+    } | null = null;
+    if (!hasDefaults && typeof window !== 'undefined') {
+      try {
+        const raw = window.sessionStorage.getItem(QUICK_ADD_DRAFT_KEY);
+        if (raw) restoredDraft = JSON.parse(raw);
+      } catch {
+        // ignore
+      }
+    }
+
     const defaultEntity: QuickAddEntityType =
-      quickAddDefaults?.defaultType ?? (quickAddDefaults?.kind === 'appointment' ? 'appointment' : 'task');
+      quickAddDefaults?.defaultType ??
+      (quickAddDefaults?.kind === 'appointment'
+        ? 'appointment'
+        : quickAddDefaults?.kind === 'note'
+          ? 'note'
+          : restoredDraft?.entityType ?? 'task');
     setEntityType(defaultEntity);
     setMoreOpen(false);
     setScheduledDate(
@@ -134,7 +175,7 @@ export const QuickAddModal: React.FC = () => {
         ? quickAddDefaults.scheduledDate
         : todayIso()
     );
-    setBucket(quickAddDefaults?.bucket ?? 'active');
+    setBucket(quickAddDefaults?.bucket ?? (defaultEntity === 'note' ? 'inbox' : 'active'));
     setProjectId(quickAddDefaults?.projectId ?? '');
     const nextStart = quickAddDefaults?.startTime ?? '';
     const nextEnd = quickAddDefaults?.endTime ?? '';
@@ -152,49 +193,147 @@ export const QuickAddModal: React.FC = () => {
       setEstimatedMinutes(30);
     }
     setPlanId(quickAddDefaults?.planId ?? null);
-    setTitle('');
-    setMoneyAmount('');
+    setTitle(restoredDraft?.title ?? '');
+    setQuickCaptureText(restoredDraft?.quickCaptureText ?? '');
+    setNoteBody(restoredDraft?.noteBody ?? '');
+    setMoneyAmount(restoredDraft?.moneyAmount ?? '');
     setError('');
     window.setTimeout(() => inputRef.current?.focus(), 20);
   }, [quickAddOpen, quickAddDefaults]);
 
+  useEffect(() => {
+    if (!quickAddOpen || typeof window === 'undefined') return;
+    if (!title && !quickCaptureText && !noteBody && !moneyAmount) {
+      window.sessionStorage.removeItem(QUICK_ADD_DRAFT_KEY);
+      return;
+    }
+    try {
+      window.sessionStorage.setItem(
+        QUICK_ADD_DRAFT_KEY,
+        JSON.stringify({ entityType, title, quickCaptureText, noteBody, moneyAmount })
+      );
+    } catch {
+      // ignore
+    }
+  }, [quickAddOpen, entityType, title, quickCaptureText, noteBody, moneyAmount]);
+
+  const lang = store?.preferences.language ?? 'en';
+  const today = todayIso();
+
+  const parsedCapture = useMemo(() => {
+    if (!quickAddOpen || !store || !quickCaptureText.trim()) return null;
+    return parseQuickCapture(quickCaptureText, today, lang);
+  }, [quickAddOpen, store, quickCaptureText, today, lang]);
+
   if (!quickAddOpen || !store) return null;
-  const lang = store.preferences.language;
   const isFa = lang === 'fa';
   const t = getTranslations(lang).modals;
   const linkedPlan = planId ? store.plans.find((p) => p.id === planId && !p.deletedAt) : null;
-  const today = todayIso();
 
   const isMoreSelected = MORE_TYPES.some((m) => m.id === entityType);
   const selectedMoreLabel = MORE_TYPES.find((m) => m.id === entityType);
+
+  const applyQuickCaptureFields = () => {
+    if (!parsedCapture) return;
+    setTitle(parsedCapture.title);
+    if (parsedCapture.kind === 'note') {
+      setEntityType('note');
+      setBucket('inbox');
+    } else if (parsedCapture.kind === 'appointment') {
+      setEntityType('appointment');
+    } else if (entityType !== 'task' && entityType !== 'appointment' && entityType !== 'note') {
+      setEntityType('task');
+    }
+    if (parsedCapture.scheduledDate) {
+      setScheduledDate(parsedCapture.scheduledDate);
+      setBucket('active');
+    }
+    if (parsedCapture.startTime) {
+      setStartTime(parsedCapture.startTime);
+    }
+    if (parsedCapture.endTime) {
+      setEndTime(parsedCapture.endTime);
+    }
+    if (parsedCapture.estimatedMinutes) {
+      setEstimatedMinutes(parsedCapture.estimatedMinutes);
+    }
+    if (parsedCapture.priority) {
+      setPriority(parsedCapture.priority);
+    }
+    setQuickCaptureText('');
+    setError('');
+  };
+
+  const resetDraft = () => {
+    setTitle('');
+    setQuickCaptureText('');
+    setNoteBody('');
+    setMoneyAmount('');
+    setStartTime('');
+    setEndTime('');
+    setEstimatedMinutes(30);
+    setPriority('medium');
+    setRepeatType('none');
+    setIsMainThree(false);
+    setIsHardDeadline(false);
+    setError('');
+    if (typeof window !== 'undefined') window.sessionStorage.removeItem(QUICK_ADD_DRAFT_KEY);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const dateVal = scheduledDate ?? today;
 
-    if (entityType !== 'cycle' && !title.trim()) {
+    let finalTitle = title.trim();
+    let finalType = entityType;
+    let finalDate = scheduledDate;
+    let finalBucket = bucket;
+    let finalStart = startTime;
+    let finalEnd = endTime;
+    let finalEst = estimatedMinutes;
+    let finalPrio = priority;
+
+    if (!finalTitle && parsedCapture) {
+      finalTitle = parsedCapture.title;
+      if (parsedCapture.kind === 'note') {
+        finalType = 'note';
+        finalBucket = 'inbox';
+      } else if (parsedCapture.kind === 'appointment') {
+        finalType = 'appointment';
+      }
+      if (parsedCapture.scheduledDate) {
+        finalDate = parsedCapture.scheduledDate;
+        finalBucket = 'active';
+      }
+      if (parsedCapture.startTime) finalStart = parsedCapture.startTime;
+      if (parsedCapture.endTime) finalEnd = parsedCapture.endTime;
+      if (parsedCapture.estimatedMinutes) finalEst = parsedCapture.estimatedMinutes;
+      if (parsedCapture.priority) finalPrio = parsedCapture.priority;
+    }
+
+    if (finalType !== 'cycle' && !finalTitle) {
       setError(t.titleRequiredError);
       return;
     }
 
-    if (entityType === 'task' || entityType === 'appointment') {
-      const kindVal = entityType === 'appointment' ? 'appointment' : 'task';
-      if (repeatType !== 'none' && scheduledDate) {
+    if (finalType === 'task' || finalType === 'appointment' || finalType === 'note') {
+      const kindVal = finalType === 'appointment' ? 'appointment' : finalType === 'note' ? 'note' : 'task';
+      if (kindVal !== 'note' && repeatType !== 'none' && finalDate) {
         createRecurrenceSeries({
-          title: title.trim(),
+          title: finalTitle,
           type: repeatType,
           interval: 1,
           daysOfWeek: [],
           calendarSystem: store.preferences.primaryCalendar,
-          startDate: scheduledDate,
+          startDate: finalDate,
           endCondition: 'after_weeks',
           afterWeeks: repeatWeeks,
-          startTime: startTime || null,
-          endTime: endTime || null,
-          estimatedMinutes,
-          priority,
-          isImportant: priority === 'high' || priority === 'urgent',
-          isUrgent: priority === 'urgent',
+          startTime: finalStart || null,
+          endTime: finalEnd || null,
+          estimatedMinutes: finalEst,
+          priority: finalPrio,
+          isImportant: finalPrio === 'high' || finalPrio === 'urgent',
+          isUrgent: finalPrio === 'urgent',
           projectId: projectId || null,
           kind: kindVal,
           tagIds: [],
@@ -202,29 +341,30 @@ export const QuickAddModal: React.FC = () => {
         });
       } else {
         createTask({
-          title: title.trim(),
-          scheduledDate: bucket === 'active' ? scheduledDate : null,
+          title: finalTitle,
+          notes: finalType === 'note' ? noteBody.trim() : '',
+          scheduledDate: finalBucket === 'active' ? finalDate : null,
           deadline,
           isHardDeadline,
           planId: planId || null,
-          startTime: startTime || null,
-          endTime: endTime || null,
-          estimatedMinutes,
-          priority,
-          isImportant: priority === 'high' || priority === 'urgent',
-          isUrgent: priority === 'urgent',
-          isMainThree,
+          startTime: finalStart || null,
+          endTime: finalEnd || null,
+          estimatedMinutes: finalType === 'note' ? 0 : finalEst,
+          priority: finalType === 'note' ? 'none' : finalPrio,
+          isImportant: finalPrio === 'high' || finalPrio === 'urgent',
+          isUrgent: finalPrio === 'urgent',
+          isMainThree: finalType === 'note' ? false : isMainThree,
           projectId: projectId || null,
           kind: kindVal,
-          bucket,
+          bucket: finalBucket,
           protected: kindVal === 'appointment' || isHardDeadline,
         });
       }
-    } else if (entityType === 'expense' || entityType === 'income') {
+    } else if (finalType === 'expense' || finalType === 'income') {
       const amt = Math.max(0, Number(moneyAmount) || 0);
       addMoneyEntry({
-        kind: entityType === 'income' ? 'income' : 'variable',
-        title: title.trim(),
+        kind: finalType === 'income' ? 'income' : 'variable',
+        title: finalTitle,
         amount: amt,
         currency: store.moneySettings.currency,
         category: moneyCategory.trim() || (entityType === 'income' ? 'Income' : 'General'),
@@ -239,18 +379,18 @@ export const QuickAddModal: React.FC = () => {
         receiptName: null,
         recurringMonthly: false,
       });
-    } else if (entityType === 'project') {
+    } else if (finalType === 'project') {
       createProject({
-        title: title.trim(),
-        priority,
+        title: finalTitle,
+        priority: finalPrio,
         startDate: dateVal,
         deadline,
       });
-    } else if (entityType === 'goal') {
+    } else if (finalType === 'goal') {
       createPlan({
         level: planLevel,
         parentId: planId || null,
-        title: title.trim(),
+        title: finalTitle,
         description: '',
         goalIds: [],
         startDate: dateVal,
@@ -258,11 +398,11 @@ export const QuickAddModal: React.FC = () => {
         deadline,
         calendarSystem: store.preferences.primaryCalendar,
       });
-    } else if (entityType === 'class') {
+    } else if (finalType === 'class') {
       createClass({
-        title: title.trim(),
+        title: finalTitle,
         instructor: '',
-        color: '#27466B',
+        color: '#193B60',
         startDate: dateVal,
         endDate: `${dateVal.slice(0, 4)}-12-31`,
         sessions: [
@@ -278,13 +418,13 @@ export const QuickAddModal: React.FC = () => {
         notes: '',
         protected: true,
       });
-    } else if (entityType === 'medication') {
+    } else if (finalType === 'medication') {
       const parsedTimes = medTimes
         .split(',')
         .map((s) => s.trim())
         .filter((s) => /^\d{2}:\d{2}$/.test(s));
       createMedication({
-        name: title.trim(),
+        name: finalTitle,
         dosage: medDosage.trim(),
         scheduleTimes: parsedTimes.length > 0 ? parsedTimes : ['08:00'],
         frequency: medFreq,
@@ -297,10 +437,10 @@ export const QuickAddModal: React.FC = () => {
         color: '#2D7A67',
         tagIds: [],
       });
-    } else if (entityType === 'exercise') {
+    } else if (finalType === 'exercise') {
       createExerciseLog({
         date: dateVal,
-        activityType: title.trim(),
+        activityType: finalTitle,
         durationMinutes: Math.max(1, exerciseMinutes),
         intensity: exerciseIntensity,
         distanceKm: null,
@@ -308,65 +448,63 @@ export const QuickAddModal: React.FC = () => {
         notes: '',
         source: 'manual',
       });
-    } else if (entityType === 'cycle') {
+    } else if (finalType === 'cycle') {
       createMenstrualCycle({
         startDate: dateVal,
         endDate: cycleEndDate && cycleEndDate >= dateVal ? cycleEndDate : null,
         flowLevel: cycleFlow,
         symptoms: [],
-        notes: title.trim(),
+        notes: finalTitle,
         source: 'manual',
       });
-    } else if (entityType === 'habit') {
+    } else if (finalType === 'habit') {
       createHabit({
-        title: title.trim(),
+        title: finalTitle,
         frequency: habitFreq,
+        habitType,
+        targetValue: habitType === 'duration' ? Math.max(5, habitTargetValue) : habitType === 'numeric' ? Math.max(1, habitTargetValue) : 1,
+        unit: habitType === 'duration' ? (isFa ? 'دقیقه' : 'min') : '',
       });
-    } else if (entityType === 'list') {
+    } else if (finalType === 'list') {
       createReusableList({
-        title: title.trim(),
+        title: finalTitle,
         kind: listKind,
         icon: 'list',
-        color: '#142D50',
+        color: '#193B60',
         items: [],
         tagIds: [],
       });
     }
 
-    setTitle('');
-    setStartTime('');
-    setEndTime('');
-    setEstimatedMinutes(30);
+    resetDraft();
     setPlanId(null);
-    setError('');
-    setRepeatType('none');
-    setIsMainThree(false);
-    setIsHardDeadline(false);
     setQuickAddOpen(false);
   };
 
   const titlePlaceholder =
-    entityType === 'expense'
-      ? isFa ? 'عنوان هزینه (مثلاً خرید کتاب)...' : 'Expense title (e.g. Groceries)...'
-      : entityType === 'income'
-        ? isFa ? 'عنوان درآمد (مثلاً حقوق)...' : 'Income source...'
-        : entityType === 'project'
-          ? isFa ? 'عنوان پروژه جدید...' : 'Project title...'
-          : entityType === 'goal'
-            ? isFa ? 'عنوان هدف یا برنامه...' : 'Goal or plan title...'
-            : entityType === 'class'
-              ? isFa ? 'نام کلاس یا درس...' : 'Course or class name...'
-              : entityType === 'medication'
-                ? isFa ? 'نام دارو یا مکمل...' : 'Medication or supplement name...'
-                : entityType === 'exercise'
-                  ? isFa ? 'نوع ورزش (مثلاً دویدن، پیاده‌روی)...' : 'Workout type (e.g. Running, Yoga)...'
-                  : entityType === 'cycle'
-                    ? isFa ? 'یادداشت کوتاه (اختیاری)...' : 'Optional cycle note...'
-                    : entityType === 'habit'
-                      ? isFa ? 'نام عادت...' : 'Habit title...'
-                      : entityType === 'list'
-                        ? isFa ? 'عنوان لیست...' : 'List title...'
-                        : t.taskTitlePlaceholder;
+    entityType === 'note'
+      ? isFa ? 'عنوان یادداشت کوتاه...' : 'Note headline...'
+      : entityType === 'expense'
+        ? isFa ? 'عنوان هزینه (مثلاً خرید کتاب)...' : 'Expense title (e.g. Groceries)...'
+        : entityType === 'income'
+          ? isFa ? 'عنوان درآمد (مثلاً حقوق)...' : 'Income source...'
+          : entityType === 'project'
+            ? isFa ? 'عنوان پروژه جدید...' : 'Project title...'
+            : entityType === 'goal'
+              ? isFa ? 'عنوان هدف یا برنامه...' : 'Goal or plan title...'
+              : entityType === 'class'
+                ? isFa ? 'نام کلاس یا درس...' : 'Course or class name...'
+                : entityType === 'medication'
+                  ? isFa ? 'نام دارو یا مکمل...' : 'Medication or supplement name...'
+                  : entityType === 'exercise'
+                    ? isFa ? 'نوع ورزش (مثلاً دویدن، پیاده‌روی)...' : 'Workout type (e.g. Running, Yoga)...'
+                    : entityType === 'cycle'
+                      ? isFa ? 'یادداشت کوتاه (اختیاری)...' : 'Optional cycle note...'
+                      : entityType === 'habit'
+                        ? isFa ? 'نام عادت...' : 'Habit title...'
+                        : entityType === 'list'
+                          ? isFa ? 'عنوان لیست...' : 'List title...'
+                          : t.taskTitlePlaceholder;
 
   return (
     <div
@@ -455,6 +593,48 @@ export const QuickAddModal: React.FC = () => {
         </div>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          {/* Quick Capture (natural language input with live preview) */}
+          {(entityType === 'task' || entityType === 'appointment' || entityType === 'note') && (
+            <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-primary-soft)]/35 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="quick-capture-nlp" className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--dl-primary-text)]">
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>{t.quickCaptureLabel}</span>
+                </label>
+                {parsedCapture && (
+                  <button
+                    type="button"
+                    onClick={applyQuickCaptureFields}
+                    className="rounded-lg bg-[var(--dl-primary)] px-2.5 py-1 text-[11px] font-semibold text-white"
+                  >
+                    {t.quickCaptureApply}
+                  </button>
+                )}
+              </div>
+              <input
+                id="quick-capture-nlp"
+                data-testid="quick-capture-input"
+                type="text"
+                dir="auto"
+                value={quickCaptureText}
+                onChange={(e) => setQuickCaptureText(e.target.value)}
+                placeholder={t.quickCapturePlaceholder}
+                className="w-full rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] px-3 py-1.5 text-xs text-[var(--dl-ink)] focus:border-[var(--dl-primary)] focus:outline-none"
+              />
+              {parsedCapture && (
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
+                  <span className="font-semibold text-[var(--dl-ink)]">{t.quickCapturePreview}</span>
+                  <span>{parsedCapture.title}</span>
+                  {parsedCapture.scheduledDate && <span>· {parsedCapture.scheduledDate}</span>}
+                  {parsedCapture.startTime && <span>· {parsedCapture.startTime}</span>}
+                  {parsedCapture.estimatedMinutes && <span>· {parsedCapture.estimatedMinutes}m</span>}
+                  {parsedCapture.priority && <span>· !{parsedCapture.priority}</span>}
+                  {parsedCapture.kind !== 'task' && <span>· {parsedCapture.kind}</span>}
+                </div>
+              )}
+            </div>
+          )}
+
           {linkedPlan && (entityType === 'task' || entityType === 'appointment' || entityType === 'goal') && (
             <div className="flex items-center justify-between rounded-lg border border-[var(--dl-border)] bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs text-[var(--dl-primary-soft-ink)]">
               <span className="truncate font-medium">↳ {linkedPlan.title}</span>
@@ -485,6 +665,39 @@ export const QuickAddModal: React.FC = () => {
             />
             {error && <p className="mt-1 text-xs text-[var(--dl-danger)]">{error}</p>}
           </div>
+
+          {entityType === 'note' && (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                  {t.notes}
+                </label>
+                <textarea
+                  rows={3}
+                  value={noteBody}
+                  onChange={(e) => setNoteBody(e.target.value)}
+                  placeholder={t.notesPlaceholder}
+                  className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs text-[var(--dl-ink)]"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <DualDatePicker id="quick-note-date" label={t.scheduledDate} value={scheduledDate} onChange={setScheduledDate} />
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.project}</label>
+                  <select
+                    value={projectId}
+                    onChange={(e) => setProjectId(e.target.value)}
+                    className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs min-h-[42px]"
+                  >
+                    <option value="">{t.noProject}</option>
+                    {store.projects.filter((p) => !p.deletedAt).map((p) => (
+                      <option key={p.id} value={p.id}>{p.title}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Dynamic body by entity type */}
           {(entityType === 'task' || entityType === 'appointment') && (
@@ -575,6 +788,7 @@ export const QuickAddModal: React.FC = () => {
                       aria-label={t.priority}
                       className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs min-h-[40px]"
                     >
+                      <option value="none">{t.prioNone}</option>
                       <option value="low">{t.prioLow}</option>
                       <option value="medium">{t.prioMedium}</option>
                       <option value="high">{t.prioHigh}</option>
@@ -687,6 +901,7 @@ export const QuickAddModal: React.FC = () => {
                   onChange={(e) => setPriority(e.target.value as Priority)}
                   className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs min-h-[42px]"
                 >
+                  <option value="none">{t.prioNone}</option>
                   <option value="low">{t.prioLow}</option>
                   <option value="medium">{t.prioMedium}</option>
                   <option value="high">{t.prioHigh}</option>
@@ -824,17 +1039,45 @@ export const QuickAddModal: React.FC = () => {
           )}
 
           {entityType === 'habit' && (
-            <div>
-              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{isFa ? 'تناوب' : 'Frequency'}</label>
-              <select
-                value={habitFreq}
-                onChange={(e) => setHabitFreq(e.target.value as 'daily' | 'weekdays' | 'custom')}
-                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs"
-              >
-                <option value="daily">{isFa ? 'هر روز' : 'Daily'}</option>
-                <option value="weekdays">{isFa ? 'روزهای کاری' : 'Weekdays'}</option>
-                <option value="custom">{isFa ? 'سفارشی' : 'Custom'}</option>
-              </select>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{isFa ? 'تناوب' : 'Frequency'}</label>
+                <select
+                  value={habitFreq}
+                  onChange={(e) => setHabitFreq(e.target.value as 'daily' | 'weekdays' | 'custom')}
+                  className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs min-h-[40px]"
+                >
+                  <option value="daily">{isFa ? 'هر روز' : 'Daily'}</option>
+                  <option value="weekdays">{isFa ? 'روزهای کاری' : 'Weekdays'}</option>
+                  <option value="custom">{isFa ? 'سفارشی' : 'Custom'}</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{isFa ? 'نوع ثبت' : 'Habit Type'}</label>
+                <select
+                  value={habitType}
+                  onChange={(e) => setHabitType(e.target.value as Habit['habitType'])}
+                  className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs min-h-[40px]"
+                >
+                  <option value="boolean">{isFa ? 'تیک روزانه' : 'Check-in'}</option>
+                  <option value="numeric">{isFa ? 'عددی' : 'Numeric'}</option>
+                  <option value="duration">{isFa ? 'مدت‌دار (دقیقه)' : 'Duration (min)'}</option>
+                </select>
+              </div>
+              {habitType !== 'boolean' && (
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                    {habitType === 'duration' ? (isFa ? 'هدف (دقیقه)' : 'Target (min)') : isFa ? 'هدف روزانه' : 'Target'}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={habitTargetValue}
+                    onChange={(e) => setHabitTargetValue(Number(e.target.value) || 1)}
+                    className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs tabular-nums min-h-[40px]"
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -855,20 +1098,33 @@ export const QuickAddModal: React.FC = () => {
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--dl-border-soft)]">
-            <button
-              type="button"
-              onClick={() => setQuickAddOpen(false)}
-              className="rounded-xl px-4 py-2 text-sm text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)] min-h-[42px]"
-            >
-              {t.cancel}
-            </button>
-            <button
-              type="submit"
-              className="rounded-xl bg-[var(--dl-primary)] px-5 py-2 text-sm font-semibold text-white hover:bg-[var(--dl-primary-hover)] min-h-[42px]"
-            >
-              {isFa ? 'ثبت' : 'Save'}
-            </button>
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--dl-border-soft)]">
+            {(title || quickCaptureText || noteBody || moneyAmount) ? (
+              <button
+                type="button"
+                onClick={resetDraft}
+                className="text-xs font-medium text-[var(--dl-ink-subtle)] hover:text-[var(--dl-danger)]"
+              >
+                {isFa ? 'پاک کردن پیش‌نویس' : 'Clear draft'}
+              </button>
+            ) : (
+              <span />
+            )}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setQuickAddOpen(false)}
+                className="rounded-xl px-4 py-2 text-sm text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)] min-h-[42px]"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-[var(--dl-primary)] px-5 py-2 text-sm font-semibold text-white hover:bg-[var(--dl-primary-hover)] min-h-[42px]"
+              >
+                {isFa ? 'ثبت' : 'Save'}
+              </button>
+            </div>
           </div>
         </form>
       </div>
@@ -1089,7 +1345,7 @@ export const GlobalSearchModal: React.FC = () => {
 };
 
 export const AIPlannerModal: React.FC = () => {
-  const { store, authUser, authToken, aiModalOpen, setAiModalOpen, addAIDraft, approveAIDraftItem, rejectAIDraftItem } = useDayline();
+  const { store, authUser, authToken, aiModalOpen, setAiModalOpen, setActiveTab, addAIDraft, approveAIDraftItem, rejectAIDraftItem } = useDayline();
   const [mode, setMode] = useState<'gemini' | 'chatgpt_json'>('gemini');
   const [goalPrompt, setGoalPrompt] = useState('');
   const [jsonPaste, setJsonPaste] = useState('');
@@ -1344,7 +1600,7 @@ export const AIPlannerModal: React.FC = () => {
           startTime: typeof item.startTime === 'string' ? item.startTime : undefined,
           endTime: typeof item.endTime === 'string' ? item.endTime : undefined,
           estimatedMinutes: typeof item.estimatedMinutes === 'number' ? item.estimatedMinutes : 30,
-          priority: (['low', 'medium', 'high', 'urgent'].includes(String(item.priority)) ? item.priority : 'medium') as Priority,
+          priority: (['none', 'low', 'medium', 'high', 'urgent'].includes(String(item.priority)) ? item.priority : 'medium') as Priority,
           reason: String(item.reason || t.aiDefaultJsonReason),
           itemStatus: 'pending',
         })),
@@ -1359,19 +1615,31 @@ export const AIPlannerModal: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 p-0 sm:p-4" role="dialog" aria-modal="true" aria-label={t.aiModalAria}>
       <div className="w-full max-w-2xl rounded-t-2xl sm:rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 shadow-2xl max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between border-b border-[var(--dl-border-soft)] pb-3">
+        <div className="flex items-center justify-between border-b border-[var(--dl-border-soft)] pb-3 gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-[var(--dl-primary)]" />
             <h2 className="text-base font-bold text-[var(--dl-ink)]">{t.aiTitle}</h2>
           </div>
-          <button
-            type="button"
-            onClick={() => setAiModalOpen(false)}
-            aria-label={t.closeAiAria}
-            className="rounded-lg p-2 text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)]"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAiModalOpen(false);
+                setActiveTab('assistant');
+              }}
+              className="rounded-lg bg-[var(--dl-primary-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+            >
+              {lang === 'fa' ? 'باز کردن دستیار و حافظه' : 'Open Full Assistant'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAiModalOpen(false)}
+              aria-label={t.closeAiAria}
+              className="rounded-lg p-2 text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <p className="mt-3 text-xs text-[var(--dl-ink-muted)] leading-relaxed">{t.aiDesc}</p>

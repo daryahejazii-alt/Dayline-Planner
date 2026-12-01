@@ -379,6 +379,22 @@ export const UniversalDetailSheet: React.FC = () => {
                 {task.protected ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
                 {task.protected ? t.aiLockActive : t.aiLock}
               </button>
+              <select
+                aria-label={t.kindLabel}
+                value={task.kind}
+                onChange={(e) => {
+                  const nextKind = e.target.value as Task['kind'];
+                  updateTask(task.id, {
+                    kind: nextKind,
+                    protected: nextKind === 'appointment' ? true : task.protected,
+                  });
+                }}
+                className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-1.5 text-xs font-medium text-[var(--dl-ink)] min-h-[38px]"
+              >
+                <option value="task">{t.kindTask}</option>
+                <option value="appointment">{t.kindAppointment}</option>
+                <option value="note">{t.kindNote}</option>
+              </select>
             </div>
           </div>
 
@@ -487,9 +503,17 @@ export const UniversalDetailSheet: React.FC = () => {
               <select
                 id="detail-priority"
                 value={task.priority}
-                onChange={(e) => updateTask(task.id, { priority: e.target.value as Priority })}
+                onChange={(e) => {
+                  const nextP = e.target.value as Priority;
+                  updateTask(task.id, {
+                    priority: nextP,
+                    isImportant: nextP === 'high' || nextP === 'urgent',
+                    isUrgent: nextP === 'urgent',
+                  });
+                }}
                 className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2 py-2 text-xs"
               >
+                <option value="none">{t.prioNone}</option>
                 <option value="low">{t.prioLow}</option>
                 <option value="medium">{t.prioMedium}</option>
                 <option value="high">{t.prioHigh}</option>
@@ -935,6 +959,7 @@ export const UniversalDetailSheet: React.FC = () => {
                 onChange={(e) => updateProject(project.id, { priority: e.target.value as Priority })}
                 className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--dl-ink)]"
               >
+                <option value="none">{t.prioNone}</option>
                 <option value="low">{t.prioLow}</option>
                 <option value="medium">{t.prioMedium}</option>
                 <option value="high">{t.prioHigh}</option>
@@ -1691,11 +1716,12 @@ export const UniversalDetailSheet: React.FC = () => {
                   <label className="block text-[11px] text-[var(--dl-ink-muted)] mb-1">{isFa ? 'نوع' : 'Type'}</label>
                   <select
                     value={habit.habitType}
-                    onChange={(e) => updateHabit(habit.id, { habitType: e.target.value as 'boolean' | 'numeric' })}
+                    onChange={(e) => updateHabit(habit.id, { habitType: e.target.value as 'boolean' | 'numeric' | 'duration' })}
                     className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-2 text-xs"
                   >
                     <option value="boolean">{isFa ? 'تیک روزانه' : 'Check-in'}</option>
                     <option value="numeric">{isFa ? 'عددی' : 'Numeric'}</option>
+                    <option value="duration">{isFa ? 'مدت‌دار (دقیقه)' : 'Duration (min)'}</option>
                   </select>
                 </div>
                 <div>

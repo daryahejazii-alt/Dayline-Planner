@@ -1,5 +1,6 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import {
+  DEFAULT_DASHBOARD_MODULES,
   DEFAULT_PLANNER_MODULES,
   DaylineStoreSchema,
   type DaylineStore,
@@ -65,7 +66,15 @@ function normalizeLoadedStore(store: DaylineStore, today: string): { store: Dayl
     changed = true;
   }
   const existingModIds = new Set((store.preferences.plannerModules ?? []).map((m) => m.id));
-  const missingMods = DEFAULT_PLANNER_MODULES.filter((m) => !existingModIds.has(m.id));
+  const filteredPlannerMods = (store.preferences.plannerModules ?? []).filter(
+    (m) => m.id !== 'goals' && m.id !== 'coach'
+  );
+  if (filteredPlannerMods.length !== (store.preferences.plannerModules ?? []).length) {
+    store.preferences.plannerModules = filteredPlannerMods.map((m, idx) => ({ ...m, order: idx }));
+    changed = true;
+  }
+  const cleanPlannerIds = new Set((store.preferences.plannerModules ?? []).map((m) => m.id));
+  const missingMods = DEFAULT_PLANNER_MODULES.filter((m) => !cleanPlannerIds.has(m.id) && !existingModIds.has(m.id));
   if (missingMods.length > 0) {
     const startOrder = store.preferences.plannerModules.length;
     store.preferences.plannerModules = [
@@ -73,6 +82,33 @@ function normalizeLoadedStore(store: DaylineStore, today: string): { store: Dayl
       ...missingMods.map((m, idx) => ({ ...m, order: startOrder + idx })),
     ];
     changed = true;
+  }
+
+  // Migrate legacy schedule_health dashboard module into separate classes & health_meds modules
+  const rawDash = store.preferences.dashboardModules ?? [];
+  if (rawDash.some((m) => m.id === 'schedule_health')) {
+    const migrated: typeof rawDash = [];
+    for (const m of rawDash.slice().sort((a, b) => a.order - b.order)) {
+      if (m.id === 'schedule_health') {
+        migrated.push({ id: 'classes', visible: m.visible, order: migrated.length, collapsed: m.collapsed ?? false });
+        migrated.push({ id: 'health_meds', visible: m.visible, order: migrated.length, collapsed: m.collapsed ?? false });
+      } else {
+        migrated.push({ ...m, order: migrated.length, collapsed: m.collapsed ?? false });
+      }
+    }
+    store.preferences.dashboardModules = migrated;
+    changed = true;
+  } else {
+    const dashIds = new Set(rawDash.map((m) => m.id));
+    const missingDash = DEFAULT_DASHBOARD_MODULES.filter((m) => !dashIds.has(m.id));
+    if (missingDash.length > 0) {
+      const startOrder = rawDash.length;
+      store.preferences.dashboardModules = [
+        ...rawDash,
+        ...missingDash.map((m, idx) => ({ ...m, order: startOrder + idx })),
+      ];
+      changed = true;
+    }
   }
   const additions = materializeRollingOccurrences(
     store.recurrenceSeries,

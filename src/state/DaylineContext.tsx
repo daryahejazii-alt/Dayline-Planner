@@ -1,12 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_DASHBOARD_MODULES,
   DEFAULT_PLANNER_MODULES,
   DaylineStoreSchema,
   LegacyV30BackupSchema,
   type ActiveFocusTimer,
   type AIDraft,
+  type AssistantConversation,
+  type AssistantDataAccess,
+  type AssistantMemory,
+  type AssistantMemoryNote,
+  type AssistantMessage,
   type ClassException,
   type ClassSchedule,
+  type DashboardModuleConfig,
   type DaylineStore,
   type DeviceInfo,
   type ExerciseLog,
@@ -73,9 +80,9 @@ import {
 } from '../core/syncEngine';
 import { addDaysIso, todayIso } from '../core/calendar';
 import { materializeRollingOccurrences } from '../core/recurrence';
-import { wouldCreateDependencyCycle } from '../core/planner';
+import { computeReorderedSortOrders, wouldCreateDependencyCycle } from '../core/planner';
 import { parseICSFileToEvents } from '../core/ics';
-import type { ScheduleProposalItem } from '../core/scheduler';
+import type { AdaptiveRescheduleChange, ScheduleProposalItem } from '../core/scheduler';
 import {
   signInWithGooglePopup,
   signOutFirebaseGoogle,
@@ -86,7 +93,7 @@ import {
 } from '../services/googleCalendar';
 import { getTranslations } from '../i18n/translations';
 
-export type NavTab = 'today' | 'timeline' | 'calendar' | 'plan' | 'settings';
+export type NavTab = 'today' | 'timeline' | 'calendar' | 'plan' | 'assistant' | 'more' | 'settings';
 
 export type PlannerSection =
   | 'overview'
@@ -100,9 +107,7 @@ export type PlannerSection =
   | 'habits'
   | 'reviews'
   | 'projects'
-  | 'goals'
   | 'seasons'
-  | 'coach'
   | 'wontdo'
   | 'deadlines'
   | 'lists'
@@ -154,6 +159,7 @@ export type SaveStatus = 'idle' | 'saving' | 'saved' | 'offline' | 'pending' | '
 export type QuickAddEntityType =
   | 'task'
   | 'appointment'
+  | 'note'
   | 'expense'
   | 'income'
   | 'project'
@@ -172,7 +178,7 @@ export interface QuickAddDefaults {
   estimatedMinutes?: number;
   planId?: string | null;
   projectId?: string | null;
-  kind?: 'task' | 'appointment';
+  kind?: 'task' | 'appointment' | 'note';
   defaultType?: QuickAddEntityType;
   bucket?: Task['bucket'];
 }
@@ -236,6 +242,10 @@ interface DaylineContextValue {
   setSearchOpen: (open: boolean) => void;
   aiModalOpen: boolean;
   setAiModalOpen: (open: boolean) => void;
+  onboardingOpen: boolean;
+  setOnboardingOpen: (open: boolean) => void;
+  notificationsOpen: boolean;
+  setNotificationsOpen: (open: boolean) => void;
   toast: ToastMessage | null;
   dismissToast: () => void;
   undoLast: () => void;
@@ -258,14 +268,17 @@ interface DaylineContextValue {
   updateTask: (id: string, patch: Partial<Task>) => void;
   bulkUpdateTasks: (ids: string[], patch: Partial<Task>) => void;
   setTaskStatus: (id: string, status: TaskStatus) => void;
+  duplicateTask: (id: string) => Task | null;
   softDeleteTask: (id: string) => void;
   restoreTask: (id: string) => void;
   archiveTask: (id: string) => void;
   moveTaskOrder: (id: string, direction: 'up' | 'down') => void;
+  reorderTasksDrag: (orderedVisibleIds: string[]) => void;
   addTaskDependency: (taskId: string, blockerId: string) => boolean;
   removeTaskDependency: (taskId: string, blockerId: string) => void;
   applyDailyRollover: (decisions: Array<{ taskId: string; action: 'today' | 'tomorrow' | 'wont_do' | 'drop_date' }>) => void;
   applySmartScheduleProposals: (proposals: ScheduleProposalItem[], dateIso: string) => void;
+  applyAdaptiveReschedule: (changes: AdaptiveRescheduleChange[]) => void;
 
   // Subtasks
   addSubtask: (taskId: string, title: string, estimatedMinutes?: number) => void;
@@ -276,9 +289,11 @@ interface DaylineContextValue {
   // Plans & Projects & Tags & Seasons
   createPlan: (input: Omit<Plan, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => Plan;
   updatePlan: (id: string, patch: Partial<Plan>) => void;
+  duplicatePlan: (id: string) => void;
   deletePlan: (id: string) => void;
   createProject: (input: Partial<Project> & { title: string }) => Project | null;
   updateProject: (id: string, patch: Partial<Project>) => void;
+  duplicateProject: (id: string) => void;
   deleteProject: (id: string) => void;
   restoreProject: (id: string) => void;
   createTag: (name: string, parentId: string | null, color?: string, section?: TagSection) => void;
@@ -293,6 +308,7 @@ interface DaylineContextValue {
   // Habits
   createHabit: (input: Partial<Habit> & { title: string }) => void;
   updateHabit: (id: string, patch: Partial<Habit>) => void;
+  duplicateHabit: (id: string) => void;
   deleteHabit: (id: string) => void;
   toggleHabitForDate: (habitId: string, dateIso: string) => void;
   logHabitNumericValue: (habitId: string, dateIso: string, value: number) => void;
@@ -329,11 +345,13 @@ interface DaylineContextValue {
   // Classes, Medications, Health (Exercise & Cycle) & Reusable Lists
   createClass: (input: Omit<ClassSchedule, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
   updateClass: (id: string, patch: Partial<ClassSchedule>) => void;
+  duplicateClass: (id: string) => void;
   deleteClass: (id: string) => void;
   upsertClassException: (input: Omit<ClassException, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
 
   createMedication: (input: Omit<Medication, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
   updateMedication: (id: string, patch: Partial<Medication>) => void;
+  duplicateMedication: (id: string) => void;
   deleteMedication: (id: string) => void;
   logMedicationDose: (medicationId: string, date: string, scheduledTime: string, status: MedicationLog['status'], note?: string) => void;
 
@@ -360,6 +378,7 @@ interface DaylineContextValue {
   // Money, Accounts, Subscriptions & Savings Goals
   addMoneyEntry: (entry: Omit<MoneyEntry, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
   updateMoneyEntry: (id: string, patch: Partial<MoneyEntry>) => void;
+  duplicateMoneyEntry: (id: string) => void;
   deleteMoneyEntry: (id: string) => void;
   confirmScheduledMoneyEntry: (id: string) => void;
   updateMoneySettings: (patch: Partial<MoneySettings>) => void;
@@ -384,12 +403,27 @@ interface DaylineContextValue {
   importGoogleCalendarEvents: (events: GoogleCalendarEventItem[]) => { imported: number; updated: number };
   exportTasksToGoogleCalendar: (calendarId: string, tasksToExport: Task[]) => Promise<{ exported: number; error?: string }>;
 
-  // Preferences & Sync
+  // Preferences, Home Widgets, Assistant, Notifications, App Lock & Sync
   updatePreferences: (patch: Partial<UserPreferences>) => void;
   updateViewPreferences: (patch: Partial<ViewPreferences>) => void;
+  updateDashboardModules: (modules: DashboardModuleConfig[]) => void;
+  resetDashboardModulesDefault: () => void;
+  toggleDashboardModuleCollapsed: (moduleId: string) => void;
   updatePlannerModules: (modules: PlannerModuleConfig[]) => void;
   resetPlannerModulesDefault: () => void;
   updateHealthSettings: (patch: Partial<HealthSettings>) => void;
+  updateAssistantDataAccess: (patch: Partial<AssistantDataAccess>) => void;
+  updateAssistantMemory: (patch: Partial<AssistantMemory>) => void;
+  upsertAssistantMemoryNote: (note: { id?: string; label: string; content: string; enabled?: boolean }) => void;
+  deleteAssistantMemoryNote: (id: string) => void;
+  createAssistantConversation: (title?: string) => string;
+  deleteAssistantConversation: (id: string) => void;
+  addAssistantMessage: (
+    conversationId: string,
+    message: Omit<AssistantMessage, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ) => void;
+  markNotificationsRead: (ids: string[]) => void;
+  setAppLockPin: (pin: string | null) => Promise<void>;
   syncNow: (explicitManual?: boolean) => Promise<void>;
   resolveConflict: (conflictId: string, choice: 'local' | 'remote') => void;
   removeDevice: (deviceId: string) => void;
@@ -561,7 +595,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const [quarantinedRecovery, setQuarantinedRecovery] = useState<QuarantinedRecoveryState | null>(null);
   const [googlePendingCreate, setGooglePendingCreate] = useState<GooglePendingCreateState | null>(null);
 
-  const [activeTab, setActiveTab] = useState<NavTab>('today');
+  const [activeTab, setActiveTabState] = useState<NavTab>('today');
   const [plannerSection, setPlannerSectionState] = useState<PlannerSection>('overview');
   const [settingsSection, setSettingsSectionState] = useState<SettingsSection>('launcher');
   const [healthSubsection, setHealthSubsection] = useState<HealthSubsection>('overview');
@@ -573,12 +607,110 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const [quickAddDefaults, setQuickAddDefaults] = useState<QuickAddDefaults | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const isHandlingPopStateRef = useRef(false);
+  const lastHistoryKeyRef = useRef<string>('');
 
   const detailTarget = detailStack.length > 0 ? detailStack[detailStack.length - 1] : null;
   const selectedTaskId = detailTarget?.kind === 'task' ? detailTarget.id : null;
 
+  // Browser History API navigation stack for Android/Desktop Back button support
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const snap = {
+      activeTab,
+      plannerSection,
+      settingsSection,
+      overlay: searchOpen
+        ? 'search'
+        : quickAddOpen
+          ? 'quickAdd'
+          : aiModalOpen
+            ? 'ai'
+            : onboardingOpen
+              ? 'onboarding'
+              : notificationsOpen
+                ? 'notifications'
+                : detailStack.length > 0
+                  ? 'detail'
+                  : null,
+      detailDepth: detailStack.length,
+    };
+    const key = JSON.stringify(snap);
+    if (!lastHistoryKeyRef.current) {
+      lastHistoryKeyRef.current = key;
+      window.history.replaceState({ dlNav: snap }, '');
+      return;
+    }
+    if (isHandlingPopStateRef.current) {
+      isHandlingPopStateRef.current = false;
+      lastHistoryKeyRef.current = key;
+      return;
+    }
+    if (key !== lastHistoryKeyRef.current) {
+      lastHistoryKeyRef.current = key;
+      window.history.pushState({ dlNav: snap }, '');
+    }
+  }, [
+    activeTab,
+    plannerSection,
+    settingsSection,
+    searchOpen,
+    quickAddOpen,
+    aiModalOpen,
+    onboardingOpen,
+    notificationsOpen,
+    detailStack.length,
+  ]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = (ev: PopStateEvent) => {
+      const nav = ev.state?.dlNav as
+        | {
+            activeTab?: NavTab;
+            plannerSection?: PlannerSection;
+            settingsSection?: SettingsSection;
+            overlay?: string | null;
+          }
+        | undefined;
+      isHandlingPopStateRef.current = true;
+      if (!nav) {
+        setSearchOpen(false);
+        setQuickAddOpenState(false);
+        setAiModalOpen(false);
+        setOnboardingOpen(false);
+        setNotificationsOpen(false);
+        setDetailStack([]);
+        setActiveTabState('today');
+        return;
+      }
+      setSearchOpen(nav.overlay === 'search');
+      setQuickAddOpenState(nav.overlay === 'quickAdd');
+      setAiModalOpen(nav.overlay === 'ai');
+      setOnboardingOpen(nav.overlay === 'onboarding');
+      setNotificationsOpen(nav.overlay === 'notifications');
+      if (nav.overlay !== 'detail') {
+        setDetailStack([]);
+      }
+      if (nav.activeTab) setActiveTabState(nav.activeTab);
+      if (nav.plannerSection) setPlannerSectionState(nav.plannerSection);
+      if (nav.settingsSection) setSettingsSectionState(nav.settingsSection);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const setActiveTab = useCallback((tab: NavTab) => {
+    setNotificationsOpen(false);
+    setActiveTabState(tab);
+  }, []);
+
   const openDetail = useCallback((target: DetailTarget, opts?: { push?: boolean }) => {
+    setNotificationsOpen(false);
     setDetailStack((prev) => {
       const top = prev[prev.length - 1];
       if (top && top.kind === target.kind && top.id === target.id) return prev;
@@ -603,7 +735,15 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const setPlannerSection = useCallback((sec: PlannerSection) => {
+  const setPlannerSection = useCallback((sec: PlannerSection | 'goals' | 'coach') => {
+    if (sec === 'coach') {
+      setActiveTabState('assistant');
+      return;
+    }
+    if (sec === 'goals') {
+      setPlannerSectionState('master_planner');
+      return;
+    }
     setPlannerSectionState(sec === 'budget' ? 'finance' : sec);
   }, []);
 
@@ -1374,6 +1514,27 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  const reorderTasksDrag = useCallback(
+    (orderedVisibleIds: string[]) => {
+      if (orderedVisibleIds.length < 2) return;
+      mutateStore((prev, nowIso) => {
+        const updates = computeReorderedSortOrders(orderedVisibleIds, prev.tasks);
+        const orderById = new Map(updates.map((u) => [u.id, u.sortOrder]));
+        const muts: OutboxMutation[] = [];
+        const tasks = prev.tasks.map((t) => {
+          const nextOrder = orderById.get(t.id);
+          if (nextOrder === undefined || nextOrder === t.sortOrder) return t;
+          const u = { ...t, sortOrder: nextOrder, version: t.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+          return u;
+        });
+        if (muts.length === 0) return { next: prev };
+        return { next: { ...prev, tasks }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
   const addTaskDependency = useCallback(
     (taskId: string, blockerId: string): boolean => {
       if (!store) return false;
@@ -1524,6 +1685,47 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           next: { ...prev, tasks },
           mutations: muts,
           toastText: getTranslations(prev.preferences.language).context.smartScheduleApplied(muts.length),
+          undoable: true,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const applyAdaptiveReschedule = useCallback(
+    (changes: AdaptiveRescheduleChange[]) => {
+      if (changes.length === 0) return;
+      const byTask = new Map(changes.map((c) => [c.taskId, c]));
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const tasks = prev.tasks.map((t) => {
+          const ch = byTask.get(t.id);
+          if (!ch || t.protected || t.kind === 'appointment' || t.isHardDeadline || t.status !== 'pending') {
+            return t;
+          }
+          const updated: Task = {
+            ...t,
+            scheduledDate: ch.toDate !== undefined ? ch.toDate : t.scheduledDate,
+            startTime: ch.proposedStartTime !== undefined ? ch.proposedStartTime : t.startTime,
+            endTime: ch.proposedEndTime !== undefined ? ch.proposedEndTime : t.endTime,
+            postponeCount: ch.action === 'move_tomorrow' ? (t.postponeCount ?? 0) + 1 : t.postponeCount,
+            scheduleHistory: [
+              ...(t.scheduleHistory ?? []),
+              { at: nowIso, fromDate: t.scheduledDate, toDate: ch.toDate ?? t.scheduledDate, reason: `adaptive_${ch.action}` },
+            ],
+            version: t.version + 1,
+            updatedAt: nowIso,
+          };
+          muts.push(makeMutation(prev.deviceId, 'tasks', updated.id, 'upsert', updated, t.version, nowIso));
+          return updated;
+        });
+        return {
+          next: { ...prev, tasks },
+          mutations: muts,
+          toastText:
+            prev.preferences.language === 'fa'
+              ? `${muts.length} تغییر برنامه با موفقیت اعمال شد`
+              : `Applied ${muts.length} adaptive schedule adjustment${muts.length === 1 ? '' : 's'}`,
           undoable: true,
         };
       });
@@ -3102,10 +3304,11 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       mutateStore((prev, nowIso) => {
         const src = prev.reusableLists.find((l) => l.id === listId && !l.deletedAt);
         if (!src) return { next: prev };
+        const copySuffix = prev.preferences.language === 'fa' ? ' (کپی)' : ' (Copy)';
         const copy: ReusableList = {
           ...src,
           id: `list-${crypto.randomUUID()}`,
-          title: `${src.title} (Copy)`,
+          title: `${src.title}${copySuffix}`,
           items: src.items.map((it) => ({
             ...it,
             id: `litem-${crypto.randomUUID().slice(0, 8)}`,
@@ -3119,6 +3322,219 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         return {
           next: { ...prev, reusableLists: [...prev.reusableLists, copy] },
           mutations: [makeMutation(prev.deviceId, 'reusableLists', copy.id, 'upsert', copy, 0, nowIso)],
+          toastText: prev.preferences.language === 'fa' ? 'کپی ایجاد شد.' : 'Duplicated.',
+          undoable: true,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const duplicateTask = useCallback(
+    (taskId: string): Task | null => {
+      let createdCopy: Task | null = null;
+      mutateStore((prev, nowIso) => {
+        const src = prev.tasks.find((t) => t.id === taskId && !t.deletedAt);
+        if (!src) return { next: prev };
+        const isFa = prev.preferences.language === 'fa';
+        const copy: Task = {
+          ...src,
+          id: `task-${crypto.randomUUID()}`,
+          title: `${src.title}${isFa ? ' (کپی)' : ' (Copy)'}`,
+          status: 'pending',
+          actualMinutes: 0,
+          archivedAt: null,
+          calendarEventId: null,
+          sortOrder: prev.tasks.length + 1,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        createdCopy = copy;
+        const srcSubs = prev.subtasks.filter((s) => s.taskId === src.id && !s.deletedAt);
+        const copiedSubs: Subtask[] = srcSubs.map((s) => ({
+          ...s,
+          id: `sub-${crypto.randomUUID()}`,
+          taskId: copy.id,
+          done: false,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        }));
+        const muts: OutboxMutation[] = [
+          makeMutation(prev.deviceId, 'tasks', copy.id, 'upsert', copy, 0, nowIso),
+          ...copiedSubs.map((s) => makeMutation(prev.deviceId, 'subtasks', s.id, 'upsert', s, 0, nowIso)),
+        ];
+        return {
+          next: {
+            ...prev,
+            tasks: [...prev.tasks, copy],
+            subtasks: [...prev.subtasks, ...copiedSubs],
+          },
+          mutations: muts,
+          toastText: isFa ? 'تسک کپی شد.' : 'Task duplicated.',
+          undoable: true,
+        };
+      });
+      return createdCopy;
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const duplicatePlan = useCallback(
+    (planId: string) => {
+      mutateStore((prev, nowIso) => {
+        const src = prev.plans.find((p) => p.id === planId && !p.deletedAt);
+        if (!src) return { next: prev };
+        const isFa = prev.preferences.language === 'fa';
+        const copy: Plan = {
+          ...src,
+          id: `plan-${crypto.randomUUID()}`,
+          title: `${src.title}${isFa ? ' (کپی)' : ' (Copy)'}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, plans: [...prev.plans, copy] },
+          mutations: [makeMutation(prev.deviceId, 'plans', copy.id, 'upsert', copy, 0, nowIso)],
+          toastText: isFa ? 'برنامه کپی شد.' : 'Plan duplicated.',
+          undoable: true,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const duplicateProject = useCallback(
+    (projectId: string) => {
+      mutateStore((prev, nowIso) => {
+        const src = prev.projects.find((p) => p.id === projectId && !p.deletedAt);
+        if (!src) return { next: prev };
+        const isFa = prev.preferences.language === 'fa';
+        const copy: Project = {
+          ...src,
+          id: `proj-${crypto.randomUUID()}`,
+          title: `${src.title}${isFa ? ' (کپی)' : ' (Copy)'}`,
+          status: 'active',
+          archivedAt: null,
+          milestones: src.milestones.map((m) => ({
+            ...m,
+            id: `ms-${crypto.randomUUID().slice(0, 8)}`,
+            done: false,
+          })),
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, projects: [...prev.projects, copy] },
+          mutations: [makeMutation(prev.deviceId, 'projects', copy.id, 'upsert', copy, 0, nowIso)],
+          toastText: isFa ? 'پروژه کپی شد.' : 'Project duplicated.',
+          undoable: true,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const duplicateHabit = useCallback(
+    (habitId: string) => {
+      mutateStore((prev, nowIso) => {
+        const src = prev.habits.find((h) => h.id === habitId && !h.deletedAt);
+        if (!src) return { next: prev };
+        const isFa = prev.preferences.language === 'fa';
+        const copy: Habit = {
+          ...src,
+          id: `habit-${crypto.randomUUID()}`,
+          title: `${src.title}${isFa ? ' (کپی)' : ' (Copy)'}`,
+          archivedAt: null,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, habits: [...prev.habits, copy] },
+          mutations: [makeMutation(prev.deviceId, 'habits', copy.id, 'upsert', copy, 0, nowIso)],
+          toastText: isFa ? 'عادت کپی شد.' : 'Habit duplicated.',
+          undoable: true,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const duplicateMoneyEntry = useCallback(
+    (entryId: string) => {
+      mutateStore((prev, nowIso) => {
+        const src = prev.moneyEntries.find((m) => m.id === entryId && !m.deletedAt);
+        if (!src) return { next: prev };
+        const isFa = prev.preferences.language === 'fa';
+        const copy: MoneyEntry = {
+          ...src,
+          id: `money-${crypto.randomUUID()}`,
+          title: `${src.title}${isFa ? ' (کپی)' : ' (Copy)'}`,
+          date: todayIso(),
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, moneyEntries: [...prev.moneyEntries, copy] },
+          mutations: [makeMutation(prev.deviceId, 'moneyEntries', copy.id, 'upsert', copy, 0, nowIso)],
+          toastText: isFa ? 'تراکنش کپی شد.' : 'Transaction duplicated.',
+          undoable: true,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const duplicateClass = useCallback(
+    (classId: string) => {
+      mutateStore((prev, nowIso) => {
+        const src = prev.classes.find((c) => c.id === classId && !c.deletedAt);
+        if (!src) return { next: prev };
+        const isFa = prev.preferences.language === 'fa';
+        const copy: ClassSchedule = {
+          ...src,
+          id: `cls-${crypto.randomUUID()}`,
+          title: `${src.title}${isFa ? ' (کپی)' : ' (Copy)'}`,
+          sessions: src.sessions.map((s) => ({ ...s, id: `cs-${crypto.randomUUID().slice(0, 8)}` })),
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, classes: [...prev.classes, copy] },
+          mutations: [makeMutation(prev.deviceId, 'classes', copy.id, 'upsert', copy, 0, nowIso)],
+          toastText: isFa ? 'کلاس کپی شد.' : 'Class duplicated.',
+          undoable: true,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const duplicateMedication = useCallback(
+    (medicationId: string) => {
+      mutateStore((prev, nowIso) => {
+        const src = prev.medications.find((m) => m.id === medicationId && !m.deletedAt);
+        if (!src) return { next: prev };
+        const isFa = prev.preferences.language === 'fa';
+        const copy: Medication = {
+          ...src,
+          id: `med-${crypto.randomUUID()}`,
+          name: `${src.name}${isFa ? ' (کپی)' : ' (Copy)'}`,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, medications: [...prev.medications, copy] },
+          mutations: [makeMutation(prev.deviceId, 'medications', copy.id, 'upsert', copy, 0, nowIso)],
+          toastText: isFa ? 'دارو کپی شد.' : 'Medication duplicated.',
+          undoable: true,
         };
       });
     },
@@ -3778,6 +4194,270 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  const updateDashboardModules = useCallback(
+    (modules: DashboardModuleConfig[]) => {
+      mutateStore((prev, nowIso) => {
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          dashboardModules: modules.map((m, idx) => ({ ...m, order: idx })),
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const resetDashboardModulesDefault = useCallback(() => {
+    mutateStore((prev, nowIso) => {
+      const nextPrefs: UserPreferences = {
+        ...prev.preferences,
+        dashboardModules: DEFAULT_DASHBOARD_MODULES.map((m) => ({ ...m })),
+      };
+      return {
+        next: { ...prev, preferences: nextPrefs },
+        mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        toastText: prev.preferences.language === 'fa' ? 'چیدمان صفحه خانه بازنشانی شد' : 'Home layout restored to default',
+      };
+    });
+  }, [mutateStore, makeMutation]);
+
+  const toggleDashboardModuleCollapsed = useCallback(
+    (moduleId: string) => {
+      mutateStore((prev, nowIso) => {
+        const mods = prev.preferences.dashboardModules.map((m) =>
+          m.id === moduleId ? { ...m, collapsed: !m.collapsed } : m
+        );
+        const nextPrefs: UserPreferences = { ...prev.preferences, dashboardModules: mods };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateAssistantDataAccess = useCallback(
+    (patch: Partial<AssistantDataAccess>) => {
+      mutateStore((prev, nowIso) => {
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          assistantDataAccess: { ...prev.preferences.assistantDataAccess, ...patch },
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateAssistantMemory = useCallback(
+    (patch: Partial<AssistantMemory>) => {
+      mutateStore((prev, nowIso) => {
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          assistantMemory: { ...prev.preferences.assistantMemory, ...patch },
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const upsertAssistantMemoryNote = useCallback(
+    (note: { id?: string; label: string; content: string; enabled?: boolean }) => {
+      if (!note.content.trim() && !note.label.trim()) return;
+      mutateStore((prev, nowIso) => {
+        const existing = prev.preferences.assistantMemory.notes ?? [];
+        const targetId = note.id ?? `mem-${crypto.randomUUID().slice(0, 8)}`;
+        const entry: AssistantMemoryNote = {
+          id: targetId,
+          label: note.label.trim() || 'Preference',
+          content: note.content.trim(),
+          enabled: note.enabled ?? true,
+          updatedAt: nowIso,
+        };
+        const exists = existing.some((n) => n.id === targetId);
+        const nextNotes = exists ? existing.map((n) => (n.id === targetId ? entry : n)) : [entry, ...existing];
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          assistantMemory: { ...prev.preferences.assistantMemory, notes: nextNotes },
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteAssistantMemoryNote = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const nextNotes = (prev.preferences.assistantMemory.notes ?? []).filter((n) => n.id !== id);
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          assistantMemory: { ...prev.preferences.assistantMemory, notes: nextNotes },
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const createAssistantConversation = useCallback(
+    (title?: string): string => {
+      const id = `conv-${crypto.randomUUID().slice(0, 8)}`;
+      mutateStore((prev, nowIso) => {
+        const isFa = prev.preferences.language === 'fa';
+        const conv: AssistantConversation = {
+          id,
+          title: title?.trim() || (isFa ? 'گفتگوی جدید' : 'New Conversation'),
+          updatedAt: nowIso,
+          messages: [],
+        };
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          assistantConversations: [conv, ...(prev.preferences.assistantConversations ?? [])].slice(0, 20),
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+      return id;
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteAssistantConversation = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          assistantConversations: (prev.preferences.assistantConversations ?? []).filter((c) => c.id !== id),
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const addAssistantMessage = useCallback(
+    (
+      conversationId: string,
+      message: Omit<AssistantMessage, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+    ) => {
+      mutateStore((prev, nowIso) => {
+        const msg: AssistantMessage = {
+          id: message.id ?? `msg-${crypto.randomUUID().slice(0, 8)}`,
+          role: message.role,
+          content: message.content,
+          createdAt: message.createdAt ?? nowIso,
+          draftId: message.draftId,
+          source: message.source,
+        };
+        const convs = prev.preferences.assistantConversations ?? [];
+        const hasConv = convs.some((c) => c.id === conversationId);
+        const updatedConvs = hasConv
+          ? convs.map((c) =>
+              c.id === conversationId
+                ? {
+                    ...c,
+                    title:
+                      c.messages.length === 0 && msg.role === 'user'
+                        ? msg.content.slice(0, 40)
+                        : c.title,
+                    updatedAt: nowIso,
+                    messages: [...c.messages, msg].slice(-40),
+                  }
+                : c
+            )
+          : [
+              {
+                id: conversationId,
+                title: msg.role === 'user' ? msg.content.slice(0, 40) : 'Assistant',
+                updatedAt: nowIso,
+                messages: [msg],
+              },
+              ...convs,
+            ].slice(0, 20);
+        const nextPrefs: UserPreferences = { ...prev.preferences, assistantConversations: updatedConvs };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const markNotificationsRead = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      mutateStore((prev, nowIso) => {
+        const merged = Array.from(new Set([...(prev.preferences.notificationsReadIds ?? []), ...ids])).slice(-150);
+        const nextPrefs: UserPreferences = { ...prev.preferences, notificationsReadIds: merged };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const setAppLockPin = useCallback(
+    async (pin: string | null) => {
+      let pinHash: string | null = null;
+      if (pin && pin.trim()) {
+        const raw = `dayline-pin:${pin.trim()}`;
+        if (typeof crypto !== 'undefined' && crypto.subtle) {
+          const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+          pinHash = Array.from(new Uint8Array(buf))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('');
+        } else {
+          pinHash = computeDataChecksum(raw);
+        }
+      }
+      mutateStore((prev, nowIso) => {
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          appLockEnabled: Boolean(pinHash),
+          appLockPinHash: pinHash,
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+          toastText: pinHash
+            ? prev.preferences.language === 'fa'
+              ? 'قفل امنیتی برنامه فعال شد'
+              : 'App PIN lock enabled'
+            : prev.preferences.language === 'fa'
+              ? 'قفل برنامه غیرفعال شد'
+              : 'App PIN lock disabled',
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
   const resolveConflict = useCallback(
     (conflictId: string, choice: 'local' | 'remote') => {
       mutateStore((prev, nowIso) => {
@@ -4326,6 +5006,10 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       setSearchOpen,
       aiModalOpen,
       setAiModalOpen,
+      onboardingOpen,
+      setOnboardingOpen,
+      notificationsOpen,
+      setNotificationsOpen,
       toast,
       dismissToast,
       undoLast,
@@ -4342,25 +5026,30 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       resetCorruptWorkspace,
       createTask,
       updateTask,
+      duplicateTask,
       bulkUpdateTasks,
       setTaskStatus,
       softDeleteTask,
       restoreTask,
       archiveTask,
       moveTaskOrder,
+      reorderTasksDrag,
       addTaskDependency,
       removeTaskDependency,
       applyDailyRollover,
       applySmartScheduleProposals,
+      applyAdaptiveReschedule,
       addSubtask,
       updateSubtask,
       toggleSubtask,
       deleteSubtask,
       createPlan,
       updatePlan,
+      duplicatePlan,
       deletePlan,
       createProject,
       updateProject,
+      duplicateProject,
       deleteProject,
       restoreProject,
       createTag,
@@ -4373,6 +5062,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       applyTemplateToDay,
       createHabit,
       updateHabit,
+      duplicateHabit,
       deleteHabit,
       toggleHabitForDate,
       logHabitNumericValue,
@@ -4392,10 +5082,12 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       deleteReflection,
       createClass,
       updateClass,
+      duplicateClass,
       deleteClass,
       upsertClassException,
       createMedication,
       updateMedication,
+      duplicateMedication,
       deleteMedication,
       logMedicationDose,
       createExerciseLog,
@@ -4414,6 +5106,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       promoteListItemToTask,
       addMoneyEntry,
       updateMoneyEntry,
+      duplicateMoneyEntry,
       deleteMoneyEntry,
       confirmScheduledMoneyEntry,
       updateMoneySettings,
@@ -4434,9 +5127,21 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       exportTasksToGoogleCalendar,
       updatePreferences,
       updateViewPreferences,
+      updateDashboardModules,
+      resetDashboardModulesDefault,
+      toggleDashboardModuleCollapsed,
       updatePlannerModules,
       resetPlannerModulesDefault,
       updateHealthSettings,
+      updateAssistantDataAccess,
+      updateAssistantMemory,
+      upsertAssistantMemoryNote,
+      deleteAssistantMemoryNote,
+      createAssistantConversation,
+      deleteAssistantConversation,
+      addAssistantMessage,
+      markNotificationsRead,
+      setAppLockPin,
       syncNow,
       resolveConflict,
       removeDevice,
@@ -4459,6 +5164,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       googlePendingCreate,
       saveStatus,
       activeTab,
+      setActiveTab,
       plannerSection,
       setPlannerSection,
       settingsSection,
@@ -4483,6 +5189,8 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       openQuickAddWithDefaults,
       searchOpen,
       aiModalOpen,
+      onboardingOpen,
+      notificationsOpen,
       toast,
       dismissToast,
       undoLast,
@@ -4499,25 +5207,30 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       resetCorruptWorkspace,
       createTask,
       updateTask,
+      duplicateTask,
       bulkUpdateTasks,
       setTaskStatus,
       softDeleteTask,
       restoreTask,
       archiveTask,
       moveTaskOrder,
+      reorderTasksDrag,
       addTaskDependency,
       removeTaskDependency,
       applyDailyRollover,
       applySmartScheduleProposals,
+      applyAdaptiveReschedule,
       addSubtask,
       updateSubtask,
       toggleSubtask,
       deleteSubtask,
       createPlan,
       updatePlan,
+      duplicatePlan,
       deletePlan,
       createProject,
       updateProject,
+      duplicateProject,
       deleteProject,
       restoreProject,
       createTag,
@@ -4530,6 +5243,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       applyTemplateToDay,
       createHabit,
       updateHabit,
+      duplicateHabit,
       deleteHabit,
       toggleHabitForDate,
       logHabitNumericValue,
@@ -4549,10 +5263,12 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       deleteReflection,
       createClass,
       updateClass,
+      duplicateClass,
       deleteClass,
       upsertClassException,
       createMedication,
       updateMedication,
+      duplicateMedication,
       deleteMedication,
       logMedicationDose,
       createExerciseLog,
@@ -4571,6 +5287,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       promoteListItemToTask,
       addMoneyEntry,
       updateMoneyEntry,
+      duplicateMoneyEntry,
       deleteMoneyEntry,
       confirmScheduledMoneyEntry,
       updateMoneySettings,
@@ -4591,9 +5308,21 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       exportTasksToGoogleCalendar,
       updatePreferences,
       updateViewPreferences,
+      updateDashboardModules,
+      resetDashboardModulesDefault,
+      toggleDashboardModuleCollapsed,
       updatePlannerModules,
       resetPlannerModulesDefault,
       updateHealthSettings,
+      updateAssistantDataAccess,
+      updateAssistantMemory,
+      upsertAssistantMemoryNote,
+      deleteAssistantMemoryNote,
+      createAssistantConversation,
+      deleteAssistantConversation,
+      addAssistantMessage,
+      markNotificationsRead,
+      setAppLockPin,
       syncNow,
       resolveConflict,
       removeDevice,

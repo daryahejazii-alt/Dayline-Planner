@@ -18,6 +18,7 @@ import {
   HeartPulse,
   LayoutGrid,
   ListChecks,
+  Lock,
   LogOut,
   Mail,
   Palette,
@@ -27,6 +28,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Tag as TagIcon,
   Timer,
   Trash2,
@@ -41,6 +43,7 @@ import { ClassesModuleView, ListsModuleView, TagsManagerView } from './PersonalM
 import { HealthModuleView } from './HealthModuleView';
 import { AnalyticsView } from './AnalyticsView';
 import {
+  DEFAULT_DASHBOARD_MODULES,
   DEFAULT_PLANNER_MODULES,
   type DensityMode,
   type LegacyV30Backup,
@@ -49,8 +52,9 @@ import {
 } from '../../schema/dayline';
 
 const NAVY_PRESETS = [
-  { hex: '#142D50', label: 'Navy' },
+  { hex: '#193B60', label: 'Deep Ocean' },
   { hex: '#27466B', label: 'Slate Blue' },
+  { hex: '#142D50', label: 'Classic Navy' },
   { hex: '#1F4E5F', label: 'Deep Teal' },
   { hex: '#2F6F5E', label: 'Forest' },
   { hex: '#4E4172', label: 'Plum' },
@@ -71,6 +75,9 @@ export const SettingsView: React.FC = () => {
     updatePreferences,
     updatePlannerModules,
     resetPlannerModulesDefault,
+    resetDashboardModulesDefault,
+    setOnboardingOpen,
+    setAppLockPin,
     requestEmailOtp,
     verifyEmailOtpCode,
     signInWithGoogle,
@@ -117,6 +124,8 @@ export const SettingsView: React.FC = () => {
     parsed?: LegacyV30Backup;
   } | null>(null);
   const [appliedMigrationId, setAppliedMigrationId] = useState<string | null>(null);
+  const [pinDraft, setPinDraft] = useState('');
+  const [pinStatus, setPinStatus] = useState('');
 
   const backupFileRef = useRef<HTMLInputElement | null>(null);
   const v30FileRef = useRef<HTMLInputElement | null>(null);
@@ -321,6 +330,7 @@ export const SettingsView: React.FC = () => {
     const map = new Map<string, PlannerModuleConfig>();
     existing.forEach((m) => {
       const id = m.id === 'budget' ? 'finance' : m.id;
+      if (id === 'goals' || id === 'coach') return;
       if (!map.has(id)) map.set(id, { ...m, id });
     });
     DEFAULT_PLANNER_MODULES.forEach((def, idx) => {
@@ -342,14 +352,12 @@ export const SettingsView: React.FC = () => {
   const PLANNER_MODULE_NAMES: Record<string, { en: string; fa: string }> = {
     master_planner: { en: 'Master Planner', fa: 'برنامه‌ریز جامع' },
     projects: { en: 'Projects', fa: 'پروژه‌ها' },
-    goals: { en: 'Goals Tree', fa: 'درخت اهداف' },
     finance: { en: 'Finance', fa: 'امور مالی' },
     focus: { en: 'Focus', fa: 'تمرکز' },
     health: { en: 'Health & Medicine', fa: 'سلامت و دارو' },
     habits: { en: 'Habits', fa: 'عادت‌ها' },
     reviews: { en: 'Reviews', fa: 'مرورها' },
     seasons: { en: 'Seasons', fa: 'فصل‌ها' },
-    coach: { en: 'Coach', fa: 'مربی' },
     wontdo: { en: "Won't do", fa: 'آرشیو' },
     deadlines: { en: 'Deadlines', fa: 'ددلاین‌ها' },
     inbox: { en: 'Inbox', fa: 'صندوق ورودی' },
@@ -357,11 +365,27 @@ export const SettingsView: React.FC = () => {
     templates: { en: 'Templates', fa: 'قالب‌ها' },
   };
 
+  const normalizedDashboardModules = (() => {
+    const existing = store.preferences.dashboardModules?.length
+      ? store.preferences.dashboardModules
+      : DEFAULT_DASHBOARD_MODULES;
+    const map = new Map(
+      existing
+        .filter((m) => m.id !== 'schedule_health')
+        .map((m) => [m.id, m])
+    );
+    DEFAULT_DASHBOARD_MODULES.forEach((def, idx) => {
+      if (!map.has(def.id)) {
+        map.set(def.id, { ...def, order: existing.length + idx });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => a.order - b.order);
+  })();
+
   const moveDashboardModule = (idx: number, dir: -1 | 1) => {
-    const sorted = [...store.preferences.dashboardModules].sort((a, b) => a.order - b.order);
     const targetIdx = idx + dir;
-    if (targetIdx < 0 || targetIdx >= sorted.length) return;
-    const swapped = [...sorted];
+    if (targetIdx < 0 || targetIdx >= normalizedDashboardModules.length) return;
+    const swapped = [...normalizedDashboardModules];
     const tmp = swapped[idx];
     swapped[idx] = swapped[targetIdx];
     swapped[targetIdx] = tmp;
@@ -377,7 +401,8 @@ export const SettingsView: React.FC = () => {
     hourly_preview: { en: 'Hourly Schedule Preview', fa: 'پیش‌نمایش برنامه ساعتی' },
     tasks: { en: 'Today Tasks & Rollover', fa: 'کارهای امروز و مرور معوق‌ها' },
     habits: { en: "Today's Habits", fa: 'عادت‌های امروز' },
-    schedule_health: { en: 'Classes & Medicine Check-ins', fa: 'کلاس‌ها و یادآور دارو' },
+    classes: { en: "Today's Classes", fa: 'کلاس‌های امروز' },
+    health_meds: { en: 'Health & Medicine', fa: 'سلامت و دارو' },
   };
 
   return (
@@ -689,7 +714,10 @@ export const SettingsView: React.FC = () => {
 
       {/* 2. APPEARANCE & LOCALIZATION */}
       {settingsSection === 'appearance' && (
-        <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-5">
+        <div
+          data-testid="settings-card-appearance"
+          className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-5"
+        >
           <div>
             <h2 className="text-base font-bold text-[var(--dl-ink)]">{t.settingsTitle}</h2>
             <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">{t.settingsDesc}</p>
@@ -806,15 +834,28 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
 
-          <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={store.preferences.showDualDates}
-              onChange={(e) => updatePreferences({ showDualDates: e.target.checked })}
-              className="h-4 w-4 accent-[var(--dl-primary)]"
-            />
-            <span>{t.showDualDatesLabel}</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={store.preferences.showDualDates}
+                onChange={(e) => updatePreferences({ showDualDates: e.target.checked })}
+                className="h-4 w-4 accent-[var(--dl-primary)]"
+              />
+              <span>{t.showDualDatesLabel}</span>
+            </label>
+
+            <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+              <input
+                type="checkbox"
+                data-testid="pref-reduce-motion"
+                checked={store.preferences.reduceDecorativeMotion ?? false}
+                onChange={(e) => updatePreferences({ reduceDecorativeMotion: e.target.checked })}
+                className="h-4 w-4 accent-[var(--dl-primary)]"
+              />
+              <span>{isFa ? 'کاهش انیمیشن‌های تزئینی' : 'Reduce decorative motion'}</span>
+            </label>
+          </div>
 
           {/* Density Mode & Mobile Swipe Gestures */}
           <div className="pt-4 border-t border-[var(--dl-border-soft)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
@@ -865,16 +906,104 @@ export const SettingsView: React.FC = () => {
                 {isFa ? 'عملکرد کشیدن به چپ' : 'Swipe left action'}
               </label>
               <select
-                value={store.preferences.swipeLeftAction ?? 'tomorrow'}
+                value={store.preferences.swipeLeftAction ?? 'actions'}
                 disabled={store.preferences.swipeActionsEnabled === false}
                 onChange={(e) => updatePreferences({ swipeLeftAction: e.target.value as SwipeAction })}
                 className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs min-h-[42px] disabled:opacity-50"
               >
-                <option value="tomorrow">{isFa ? 'انتقال به فردا' : 'Move to Tomorrow'}</option>
-                <option value="complete">{isFa ? 'تکمیل کار' : 'Complete'}</option>
-                <option value="archive">{isFa ? 'بایگانی' : 'Archive'}</option>
+                <option value="actions">{isFa ? 'نمایش دکمه‌های ویرایش، حذف و بیشتر (پیش‌فرض)' : 'Reveal Edit, Delete & More (Default)'}</option>
+                <option value="tomorrow">{isFa ? 'نمایش دکمه‌ها (+ انتقال به فردا)' : 'Reveal Actions (+ Move to Tomorrow)'}</option>
+                <option value="complete">{isFa ? 'تکمیل سریع' : 'Quick Complete'}</option>
+                <option value="archive">{isFa ? 'بایگانی سریع' : 'Quick Archive'}</option>
                 <option value="none">{isFa ? 'غیرفعال' : 'None'}</option>
               </select>
+            </div>
+          </div>
+
+          {/* Personalize Dayline & PIN App Lock */}
+          <div className="pt-4 border-t border-[var(--dl-border-soft)] grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-bold text-[var(--dl-ink)]">
+                  {isFa ? 'شخصی‌سازی و راهنمای شروع' : 'Personalize Dayline'}
+                </div>
+                <p className="text-[11px] text-[var(--dl-ink-muted)] mt-0.5">
+                  {isFa
+                    ? 'ویزارد اختیاری برای تنظیم ساعت کار، تم و تمرکز اولیه.'
+                    : 'Re-open the optional setup wizard for focus goals, hours & theme.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="launch-onboarding-btn"
+                onClick={() => setOnboardingOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{isFa ? 'شروع راهنما' : 'Launch Wizard'}</span>
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-[var(--dl-ink)] flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-[var(--dl-primary)]" />
+                  <span>{isFa ? 'قفل برنامه با پین (PIN)' : 'Session App Lock (PIN)'}</span>
+                </div>
+                <span className="text-[11px] font-medium text-[var(--dl-ink-muted)]">
+                  {store.preferences.appLockEnabled
+                    ? isFa
+                      ? 'فعال'
+                      : 'Enabled'
+                    : isFa
+                      ? 'غیرفعال'
+                      : 'Off'}
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--dl-ink-muted)] leading-relaxed">
+                {isFa
+                  ? 'قفل پین در مرورگر، دسترسی محلی این نشست را محافظت می‌کند (برای Face ID بومی به اپلیکیشن سیستم‌عامل نیاز است).'
+                  : 'Browser PIN locks your local web session in this browser. Native OS biometrics (Face ID / Touch ID) are not directly available in a standard web PWA.'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={12}
+                  value={pinDraft}
+                  onChange={(e) => setPinDraft(e.target.value)}
+                  placeholder={isFa ? 'حداقل ۴ رقم پین' : '4+ digit PIN'}
+                  className="flex-1 min-w-[140px] rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] px-3 py-1.5 text-xs text-[var(--dl-ink)] tabular-nums min-h-[38px]"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (pinDraft.trim().length < 4) {
+                      setPinStatus(isFa ? 'پین باید حداقل ۴ رقم باشد.' : 'PIN must be at least 4 digits.');
+                      return;
+                    }
+                    await setAppLockPin(pinDraft.trim());
+                    setPinDraft('');
+                    setPinStatus(isFa ? 'پین قفل برنامه ذخیره شد.' : 'App lock PIN saved.');
+                  }}
+                  className="rounded-xl bg-[var(--dl-primary)] px-3.5 py-1.5 text-xs font-semibold text-white min-h-[38px]"
+                >
+                  {store.preferences.appLockEnabled ? (isFa ? 'تغییر پین' : 'Update PIN') : isFa ? 'فعال‌سازی قفل' : 'Enable PIN'}
+                </button>
+                {store.preferences.appLockEnabled && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await setAppLockPin(null);
+                      setPinStatus(isFa ? 'قفل پین غیرفعال شد.' : 'App lock disabled.');
+                    }}
+                    className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] px-3 py-1.5 text-xs font-medium text-[var(--dl-danger)] min-h-[38px]"
+                  >
+                    {isFa ? 'حذف قفل' : 'Disable'}
+                  </button>
+                )}
+              </div>
+              {pinStatus && <p className="text-[11px] font-medium text-[var(--dl-primary-text)]">{pinStatus}</p>}
             </div>
           </div>
         </div>
@@ -883,68 +1012,76 @@ export const SettingsView: React.FC = () => {
       {/* 3. DASHBOARD LAYOUT */}
       {settingsSection === 'dashboard' && (
         <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
-          <div>
-            <h2 className="text-base font-bold text-[var(--dl-ink)]">
-              {isFa ? 'شخصی‌سازی ماژول‌های صفحه امروز' : 'Customize Today Dashboard Modules'}
-            </h2>
-            <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
-              {isFa ? 'ترتیب نمایش و مخفی یا فعال‌بودن هر بخش را تعیین کنید.' : 'Reorder sections or hide modules you rarely use.'}
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-[var(--dl-ink)]">
+                {isFa ? 'شخصی‌سازی ماژول‌های صفحه امروز' : 'Customize Today Dashboard Modules'}
+              </h2>
+              <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
+                {isFa ? 'ترتیب نمایش و مخفی یا فعال‌بودن هر بخش را تعیین کنید.' : 'Reorder sections or hide modules you rarely use.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={resetDashboardModulesDefault}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs font-semibold text-[var(--dl-ink)] hover:border-[var(--dl-primary)]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{isFa ? 'بازنشانی پیش‌فرض' : 'Restore Default'}</span>
+            </button>
           </div>
           <div className="space-y-2">
-            {[...store.preferences.dashboardModules]
-              .sort((a, b) => a.order - b.order)
-              .map((mod, idx, arr) => {
-                const labelObj = MODULE_NAMES[mod.id];
-                return (
-                  <div
-                    key={mod.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3.5 py-2.5"
-                  >
-                    <span className="text-xs font-semibold text-[var(--dl-ink)]">
-                      {labelObj ? (isFa ? labelObj.fa : labelObj.en) : mod.id}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => moveDashboardModule(idx, -1)}
-                        aria-label="Move module up"
-                        className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] p-1.5 text-[var(--dl-ink-muted)] disabled:opacity-30"
-                      >
-                        <ArrowUp className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === arr.length - 1}
-                        onClick={() => moveDashboardModule(idx, 1)}
-                        aria-label="Move module down"
-                        className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] p-1.5 text-[var(--dl-ink-muted)] disabled:opacity-30"
-                      >
-                        <ArrowDown className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updatePreferences({
-                            dashboardModules: store.preferences.dashboardModules.map((m) =>
-                              m.id === mod.id ? { ...m, visible: !m.visible } : m
-                            ),
-                          })
-                        }
-                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium ${
-                          mod.visible
-                            ? 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
-                            : 'border border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink-muted)]'
-                        }`}
-                      >
-                        {mod.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                        <span>{mod.visible ? (isFa ? 'فعال' : 'Visible') : isFa ? 'مخفی' : 'Hidden'}</span>
-                      </button>
-                    </div>
+            {normalizedDashboardModules.map((mod, idx, arr) => {
+              const labelObj = MODULE_NAMES[mod.id];
+              return (
+                <div
+                  key={mod.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3.5 py-2.5"
+                >
+                  <span className="text-xs font-semibold text-[var(--dl-ink)]">
+                    {labelObj ? (isFa ? labelObj.fa : labelObj.en) : mod.id}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => moveDashboardModule(idx, -1)}
+                      aria-label="Move module up"
+                      className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] p-1.5 text-[var(--dl-ink-muted)] disabled:opacity-30"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === arr.length - 1}
+                      onClick={() => moveDashboardModule(idx, 1)}
+                      aria-label="Move module down"
+                      className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] p-1.5 text-[var(--dl-ink-muted)] disabled:opacity-30"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePreferences({
+                          dashboardModules: normalizedDashboardModules.map((m) =>
+                            m.id === mod.id ? { ...m, visible: !m.visible } : m
+                          ),
+                        })
+                      }
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium ${
+                        mod.visible
+                          ? 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
+                          : 'border border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink-muted)]'
+                      }`}
+                    >
+                      {mod.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                      <span>{mod.visible ? (isFa ? 'فعال' : 'Visible') : isFa ? 'مخفی' : 'Hidden'}</span>
+                    </button>
                   </div>
-                );
-              })}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1443,6 +1580,51 @@ export const SettingsView: React.FC = () => {
             >
               {isFa ? 'باز کردن تقویم' : 'Open Calendar'}
             </button>
+          </div>
+
+          {/* Apple Health & Assistant Data Access note */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--dl-ink)] flex items-center gap-2">
+                  <HeartPulse className="w-4 h-4 text-[var(--dl-health)]" />
+                  <span>{isFa ? 'ورود داده سلامت (CSV / JSON)' : 'Health Data Import (Apple HealthKit Export)'}</span>
+                </h3>
+                <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5 leading-relaxed">
+                  {isFa
+                    ? 'در وب/PWA دسترسی مستقیم به Apple HealthKit وجود ندارد؛ می‌توانید فایل CSV/JSON خروجی سلامت را به‌صورت دستی وارد کنید.'
+                    : 'Direct Apple HealthKit SDK sync is unavailable in web/PWA browsers. Import exported health CSV/JSON files manually in Health.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettingsSection('health')}
+                className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3.5 py-2 text-xs font-semibold text-[var(--dl-ink)] hover:border-[var(--dl-primary)]"
+              >
+                {isFa ? 'بخش سلامت' : 'Open Health Import'}
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--dl-ink)] flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[var(--dl-primary)]" />
+                  <span>{isFa ? 'حریم خصوصی و حافظه دستیار هوشمند' : 'Assistant Privacy & Memory'}</span>
+                </h3>
+                <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5 leading-relaxed">
+                  {isFa
+                    ? 'دسترسی دستیار به سلامت و امور مالی به‌طور پیش‌فرض خاموش است و در هر زمان قابل کنترل است.'
+                    : 'Granular data permissions (Health & Finance OFF by default) and editable assistant memory live in Assistant.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('assistant')}
+                className="rounded-xl bg-[var(--dl-primary-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+              >
+                {isFa ? 'باز کردن دستیار' : 'Open Assistant'}
+              </button>
+            </div>
           </div>
 
           {/* Checksum-verified Backup & Restore */}

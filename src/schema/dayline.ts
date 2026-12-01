@@ -9,8 +9,18 @@ export type CalendarSystem = z.infer<typeof CalendarSystemSchema>;
 export const TaskStatusSchema = z.enum(['pending', 'done', 'wont_do']);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
-export const PrioritySchema = z.enum(['low', 'medium', 'high', 'urgent']);
+export const PrioritySchema = z.enum(['none', 'low', 'medium', 'high', 'urgent']);
 export type Priority = z.infer<typeof PrioritySchema>;
+
+export const TaskSortModeSchema = z.enum([
+  'priority',
+  'manual',
+  'due_date',
+  'scheduled_time',
+  'created',
+  'alphabetical',
+]);
+export type TaskSortMode = z.infer<typeof TaskSortModeSchema>;
 
 export const PlanLevelSchema = z.enum(['yearly', 'monthly', 'weekly']);
 export type PlanLevel = z.infer<typeof PlanLevelSchema>;
@@ -76,7 +86,7 @@ export const TaskSchema = z.object({
   projectId: z.string().nullable().default(null),
   notes: z.string().default(''),
   status: TaskStatusSchema.default('pending'),
-  kind: z.enum(['task', 'appointment']).default('task'),
+  kind: z.enum(['task', 'appointment', 'note']).default('task'),
   bucket: TaskBucketSchema.default('active'),
   isHardDeadline: z.boolean().default(false),
   blockedByIds: z.array(z.string()).default([]),
@@ -185,7 +195,7 @@ export const HabitSchema = z.object({
   title: z.string().min(1),
   frequency: z.enum(['daily', 'weekdays', 'custom']).default('daily'),
   targetPerWeek: z.number().int().min(1).max(7).default(7),
-  habitType: z.enum(['boolean', 'numeric']).default('boolean'),
+  habitType: z.enum(['boolean', 'numeric', 'duration']).default('boolean'),
   targetValue: z.number().min(1).default(1),
   unit: z.string().default(''),
   restWeekdays: z.array(z.number().int().min(0).max(6)).default([]),
@@ -234,7 +244,7 @@ export const RecurrenceSeriesSchema = z.object({
   isImportant: z.boolean().default(false),
   isUrgent: z.boolean().default(false),
   projectId: z.string().nullable().default(null),
-  kind: z.enum(['task', 'appointment']).default('task'),
+  kind: z.enum(['task', 'appointment', 'note']).default('task'),
   tagIds: z.array(z.string()).default([]),
   reminderTime: z.string().nullable().default(null),
   version: z.number().int().default(1),
@@ -600,7 +610,7 @@ export type ThemeMode = z.infer<typeof ThemeModeSchema>;
 export const DensityModeSchema = z.enum(['compact', 'comfortable']).default('compact');
 export type DensityMode = z.infer<typeof DensityModeSchema>;
 
-export const SwipeActionSchema = z.enum(['complete', 'tomorrow', 'archive', 'none']);
+export const SwipeActionSchema = z.enum(['actions', 'complete', 'tomorrow', 'archive', 'none']);
 export type SwipeAction = z.infer<typeof SwipeActionSchema>;
 
 export const CompletedVisibilitySchema = z.enum([
@@ -621,19 +631,17 @@ export type PlannerModuleConfig = z.infer<typeof PlannerModuleConfigSchema>;
 export const DEFAULT_PLANNER_MODULES: PlannerModuleConfig[] = [
   { id: 'master_planner', visible: true, order: 0 },
   { id: 'projects', visible: true, order: 1 },
-  { id: 'goals', visible: true, order: 2 },
-  { id: 'finance', visible: true, order: 3 },
-  { id: 'focus', visible: true, order: 4 },
-  { id: 'health', visible: true, order: 5 },
-  { id: 'habits', visible: true, order: 6 },
-  { id: 'reviews', visible: true, order: 7 },
-  { id: 'seasons', visible: true, order: 8 },
-  { id: 'coach', visible: true, order: 9 },
-  { id: 'wontdo', visible: true, order: 10 },
-  { id: 'deadlines', visible: true, order: 11 },
-  { id: 'inbox', visible: true, order: 12 },
-  { id: 'lists', visible: true, order: 13 },
-  { id: 'templates', visible: true, order: 14 },
+  { id: 'finance', visible: true, order: 2 },
+  { id: 'focus', visible: true, order: 3 },
+  { id: 'health', visible: true, order: 4 },
+  { id: 'habits', visible: true, order: 5 },
+  { id: 'reviews', visible: true, order: 6 },
+  { id: 'seasons', visible: true, order: 7 },
+  { id: 'wontdo', visible: true, order: 8 },
+  { id: 'deadlines', visible: true, order: 9 },
+  { id: 'inbox', visible: true, order: 10 },
+  { id: 'lists', visible: true, order: 11 },
+  { id: 'templates', visible: true, order: 12 },
 ];
 
 export const ViewPreferencesSchema = z.object({
@@ -647,6 +655,9 @@ export const ViewPreferencesSchema = z.object({
   analyticsCustomStart: z.string().nullable().default(null),
   analyticsCustomEnd: z.string().nullable().default(null),
   completedVisibility: CompletedVisibilitySchema.default('show_all'),
+  todaySortMode: TaskSortModeSchema.default('priority'),
+  inboxSortMode: TaskSortModeSchema.default('priority'),
+  projectSortMode: TaskSortModeSchema.default('priority'),
 });
 export type ViewPreferences = z.infer<typeof ViewPreferencesSchema>;
 
@@ -661,21 +672,76 @@ export const HealthSettingsSchema = z.object({
 });
 export type HealthSettings = z.infer<typeof HealthSettingsSchema>;
 
+export const AssistantDataAccessSchema = z.object({
+  tasks: z.boolean().default(true),
+  calendar: z.boolean().default(true),
+  projects: z.boolean().default(true),
+  goals: z.boolean().default(true),
+  habits: z.boolean().default(true),
+  focus: z.boolean().default(true),
+  analytics: z.boolean().default(true),
+  health: z.boolean().default(false),
+  finance: z.boolean().default(false),
+});
+export type AssistantDataAccess = z.infer<typeof AssistantDataAccessSchema>;
+
+export const AssistantMemoryNoteSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  content: z.string(),
+  enabled: z.boolean().default(true),
+  updatedAt: z.string(),
+});
+export type AssistantMemoryNote = z.infer<typeof AssistantMemoryNoteSchema>;
+
+export const AssistantMemorySchema = z.object({
+  sleepTime: z.string().default('23:30'),
+  wakeTime: z.string().default('07:30'),
+  workHoursLabel: z.string().default('09:00–17:30'),
+  peakFocusWindow: z.enum(['morning', 'midday', 'afternoon', 'evening']).default('morning'),
+  restDays: z.array(z.number().int().min(0).max(6)).default([5]),
+  shortTermGoals: z.array(z.string()).default([]),
+  longTermGoals: z.array(z.string()).default([]),
+  recurringConcerns: z.array(z.string()).default([]),
+  notes: z.array(AssistantMemoryNoteSchema).default([]),
+});
+export type AssistantMemory = z.infer<typeof AssistantMemorySchema>;
+
+export const AssistantMessageSchema = z.object({
+  id: z.string(),
+  role: z.enum(['user', 'assistant']),
+  content: z.string(),
+  createdAt: z.string(),
+  draftId: z.string().optional(),
+  source: z.enum(['gemini', 'local_planner']).optional(),
+});
+export type AssistantMessage = z.infer<typeof AssistantMessageSchema>;
+
+export const AssistantConversationSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  updatedAt: z.string(),
+  messages: z.array(AssistantMessageSchema).default([]),
+});
+export type AssistantConversation = z.infer<typeof AssistantConversationSchema>;
+
 export const DashboardModuleConfigSchema = z.object({
   id: z.string(),
   visible: z.boolean().default(true),
   order: z.number().int(),
+  collapsed: z.boolean().default(false),
 });
 export type DashboardModuleConfig = z.infer<typeof DashboardModuleConfigSchema>;
 
 export const DEFAULT_DASHBOARD_MODULES: DashboardModuleConfig[] = [
-  { id: 'overview', visible: true, order: 0 },
-  { id: 'priorities', visible: true, order: 1 },
-  { id: 'deadlines', visible: true, order: 2 },
-  { id: 'hourly_preview', visible: true, order: 3 },
-  { id: 'tasks', visible: true, order: 4 },
-  { id: 'habits', visible: true, order: 5 },
-  { id: 'schedule_health', visible: true, order: 6 },
+  { id: 'overview', visible: true, order: 0, collapsed: false },
+  { id: 'priorities', visible: true, order: 1, collapsed: false },
+  { id: 'deadlines', visible: true, order: 2, collapsed: false },
+  { id: 'hourly_preview', visible: true, order: 3, collapsed: false },
+  { id: 'tasks', visible: true, order: 4, collapsed: false },
+  { id: 'habits', visible: true, order: 5, collapsed: false },
+  { id: 'classes', visible: true, order: 6, collapsed: false },
+  { id: 'health_meds', visible: true, order: 7, collapsed: false },
 ];
 
 export const UserPreferencesSchema = z.object({
@@ -688,11 +754,16 @@ export const UserPreferencesSchema = z.object({
   dailyCapacityTasks: z.number().int().min(1).max(30).default(7),
   displayName: z.string().default('Dayline Personal'),
   themeMode: ThemeModeSchema.default('system'),
-  accentColor: z.string().default('#142D50'),
+  accentColor: z.string().default('#193B60'),
   densityMode: DensityModeSchema.default('compact'),
+  reduceDecorativeMotion: z.boolean().default(false),
+  onboardingCompleted: z.boolean().default(true),
+  appLockEnabled: z.boolean().default(false),
+  appLockPinHash: z.string().nullable().default(null),
+  notificationsReadIds: z.array(z.string()).default([]),
   swipeActionsEnabled: z.boolean().default(true),
   swipeRightAction: SwipeActionSchema.default('complete'),
-  swipeLeftAction: SwipeActionSchema.default('tomorrow'),
+  swipeLeftAction: SwipeActionSchema.default('actions'),
   workStartHour: z.number().int().min(0).max(22).default(6),
   workEndHour: z.number().int().min(1).max(24).default(23),
   breakMinutesBetweenTasks: z.number().int().min(0).max(60).default(10),
@@ -717,6 +788,9 @@ export const UserPreferencesSchema = z.object({
     analyticsCustomStart: null,
     analyticsCustomEnd: null,
     completedVisibility: 'show_all',
+    todaySortMode: 'priority',
+    inboxSortMode: 'priority',
+    projectSortMode: 'priority',
   }),
   healthSettings: HealthSettingsSchema.default({
     cycleTrackingEnabled: false,
@@ -727,6 +801,29 @@ export const UserPreferencesSchema = z.object({
     hideCycleDetailsPrivacy: false,
     healthKitBridgeNoteSeen: false,
   }),
+  assistantDataAccess: AssistantDataAccessSchema.default({
+    tasks: true,
+    calendar: true,
+    projects: true,
+    goals: true,
+    habits: true,
+    focus: true,
+    analytics: true,
+    health: false,
+    finance: false,
+  }),
+  assistantMemory: AssistantMemorySchema.default({
+    sleepTime: '23:30',
+    wakeTime: '07:30',
+    workHoursLabel: '09:00–17:30',
+    peakFocusWindow: 'morning',
+    restDays: [5],
+    shortTermGoals: [],
+    longTermGoals: [],
+    recurringConcerns: [],
+    notes: [],
+  }),
+  assistantConversations: z.array(AssistantConversationSchema).default([]),
 });
 export type UserPreferences = z.infer<typeof UserPreferencesSchema>;
 

@@ -1044,7 +1044,7 @@ All suggestions are drafts only and require explicit user approval.
                     startTime: { type: Type.STRING },
                     endTime: { type: Type.STRING },
                     estimatedMinutes: { type: Type.INTEGER },
-                    priority: { type: Type.STRING, enum: ['low', 'medium', 'high', 'urgent'] },
+                    priority: { type: Type.STRING, enum: ['none', 'low', 'medium', 'high', 'urgent'] },
                     reason: { type: Type.STRING },
                   },
                   required: ['action', 'title', 'reason'],
@@ -1073,7 +1073,7 @@ All suggestions are drafts only and require explicit user approval.
             typeof item.estimatedMinutes === 'number'
               ? Math.max(5, Math.min(480, Math.round(item.estimatedMinutes)))
               : 30,
-          priority: ['low', 'medium', 'high', 'urgent'].includes(String(item.priority)) ? item.priority : 'medium',
+          priority: ['none', 'low', 'medium', 'high', 'urgent'].includes(String(item.priority)) ? item.priority : 'medium',
           reason: String(
             item.reason || (isFa ? 'پیشنهاد بر اساس اولویت و ظرفیت روزانه' : 'Suggested based on priority and daily capacity')
           ),
@@ -1093,6 +1093,85 @@ All suggestions are drafts only and require explicit user approval.
     } catch (err) {
       const message = err instanceof Error ? err.message : isFa ? 'خطا در ارتباط با مدل هوش مصنوعی' : 'AI model request failed';
       return c.json({ error: message }, 502);
+    }
+  });
+
+  app.post('/api/ai/chat', async (c) => {
+    const authOrResp = await requireAuth(c);
+    if (authOrResp instanceof Response) return authOrResp;
+
+    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `ai-chat:${authOrResp.userId}`, 30, 60);
+    if (!rl.allowed) {
+      return c.json({ error: 'Rate limit exceeded for Assistant.' }, 429);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const chatSchema = z.object({
+      message: z.string().min(1).max(2500),
+      language: z.enum(['en', 'fa']).default('en'),
+      contextSummary: z.string().max(8000).default(''),
+      history: z
+        .array(
+          z.object({
+            role: z.enum(['user', 'assistant']),
+            content: z.string().max(2500),
+          })
+        )
+        .max(12)
+        .optional(),
+    });
+    const parsed = chatSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid chat payload.' }, 400);
+    }
+
+    const apiKey = c.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return c.json({ error: 'GEMINI_API_KEY is not configured on the server.' }, 503);
+    }
+
+    const isFa = parsed.data.language === 'fa' || /[\u0600-\u06FF]/.test(parsed.data.message);
+    const gatewayUrl = c.env.AI_GATEWAY_BASE_URL && isSafeHttpUrl(c.env.AI_GATEWAY_BASE_URL)
+      ? c.env.AI_GATEWAY_BASE_URL
+      : undefined;
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          ...(gatewayUrl ? { baseUrl: gatewayUrl } : {}),
+          headers: { 'User-Agent': 'aistudio-build' },
+        },
+      });
+
+      const systemInstruction = isFa
+        ? 'شما دستیار هوشمند Dayline هستید: آرام، عملی، غیردستوری و دقیق. تنها بر اساس داده‌های مجاز ارائه‌شده پاسخ دهید، هرگز ادعای تغییر خودکار داده‌های قفل‌شده نداشته باشید و پیشنهادهای قابل اجرا را روشن و کوتاه بنویسید.'
+        : 'You are the Dayline personal planning assistant: calm, concise, non-judgmental, and practical. Base answers strictly on the permitted workspace context provided, respect protected/fixed items, and give actionable suggestions.';
+
+      const historyText = (parsed.data.history ?? [])
+        .map((h) => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.content}`)
+        .join('\n');
+
+      const prompt = [
+        parsed.data.contextSummary ? `Workspace Context:\n${parsed.data.contextSummary}` : '',
+        historyText ? `Recent Conversation:\n${historyText}` : '',
+        `User: ${parsed.data.message}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          systemInstruction,
+        },
+      });
+
+      return c.json({ reply: (response.text ?? '').trim() });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Assistant request failed';
+      return c.json({ error: msg }, 502);
     }
   });
 

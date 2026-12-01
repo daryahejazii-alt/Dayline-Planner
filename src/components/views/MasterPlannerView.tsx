@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
+  Copy,
   Crosshair,
   FolderTree,
   Layers,
@@ -16,6 +17,7 @@ import { buildPlanTree, computeTaskDurationRollup, type PlanTreeNode } from '../
 import { getTranslations } from '../../i18n/translations';
 import type { Plan, PlanLevel } from '../../schema/dayline';
 import { TaskRow } from '../shared/TaskRow';
+import { SwipeableActionRow } from '../shared/SwipeableActionRow';
 
 function collectAllPlanIds(nodes: PlanTreeNode[]): string[] {
   const ids: string[] = [];
@@ -60,6 +62,8 @@ export const MasterPlannerView: React.FC = () => {
   const {
     store,
     createPlan,
+    duplicatePlan,
+    deletePlan,
     createTask,
     openDetail,
     openQuickAddWithDefaults,
@@ -175,7 +179,34 @@ export const MasterPlannerView: React.FC = () => {
 
     return (
       <div key={node.plan.id} className={depth > 0 ? 'ms-4 sm:ms-6 border-s-2 border-[var(--dl-border)] ps-3 sm:ps-4 space-y-2' : 'space-y-2'}>
-        <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3 space-y-2 hover:border-[var(--dl-primary)] transition-colors">
+        <SwipeableActionRow
+          testId={`mp-plan-${node.plan.id}`}
+          itemLabel={node.plan.title}
+          onEdit={() => openDetail({ kind: 'plan', id: node.plan.id })}
+          onDelete={() => deletePlan(node.plan.id)}
+          moreActions={[
+            {
+              id: 'duplicate',
+              label: isFa ? 'کپی برنامه' : 'Duplicate',
+              icon: <Copy className="w-3.5 h-3.5" />,
+              onSelect: () => duplicatePlan(node.plan.id),
+            },
+            {
+              id: 'focus',
+              label: focusedPlanId === node.plan.id ? (isFa ? 'خروج از تمرکز شاخه' : 'Clear Branch Focus') : isFa ? 'تمرکز روی شاخه' : 'Focus Branch',
+              icon: <Crosshair className="w-3.5 h-3.5" />,
+              onSelect: () =>
+                updateViewPreferences({ focusedPlanId: focusedPlanId === node.plan.id ? null : node.plan.id }),
+            },
+            {
+              id: 'add_task',
+              label: isFa ? 'افزودن تسک' : 'Add Task',
+              icon: <Plus className="w-3.5 h-3.5" />,
+              onSelect: () => openQuickAddWithDefaults({ scheduledDate: today, planId: node.plan.id }),
+            },
+          ]}
+          surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3 space-y-2 hover:border-[var(--dl-primary)] transition-colors"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <button
@@ -332,7 +363,7 @@ export const MasterPlannerView: React.FC = () => {
               </button>
             </form>
           )}
-        </div>
+        </SwipeableActionRow>
 
         {isExpanded && (
           <div className="space-y-2">
@@ -571,7 +602,28 @@ export const MasterPlannerView: React.FC = () => {
                 if (!match) return null;
                 const { node } = match;
                 return (
-                  <div key={p.id} className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3">
+                  <SwipeableActionRow
+                    key={p.id}
+                    testId={`mp-period-plan-${p.id}`}
+                    itemLabel={p.title}
+                    onEdit={() => openDetail({ kind: 'plan', id: p.id })}
+                    onDelete={() => deletePlan(p.id)}
+                    moreActions={[
+                      {
+                        id: 'duplicate',
+                        label: isFa ? 'کپی برنامه' : 'Duplicate',
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onSelect: () => duplicatePlan(p.id),
+                      },
+                      {
+                        id: 'add_task',
+                        label: isFa ? 'افزودن تسک' : 'Add Task',
+                        icon: <Plus className="w-3.5 h-3.5" />,
+                        onSelect: () => openQuickAddWithDefaults({ scheduledDate: today, planId: p.id }),
+                      },
+                    ]}
+                    surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3"
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className="text-[10px] font-bold uppercase text-[var(--dl-primary-text)]">{levelLabel(p.level)}</span>
@@ -604,7 +656,7 @@ export const MasterPlannerView: React.FC = () => {
                     >
                       + {isFa ? 'افزودن تسک به این بازه' : 'Add task to period'}
                     </button>
-                  </div>
+                  </SwipeableActionRow>
                 );
               })}
             </div>
