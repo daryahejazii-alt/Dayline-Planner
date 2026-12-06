@@ -39,6 +39,11 @@ import {
   getPriorityFlagTier,
   sortTasksByMode,
   computeReorderedSortOrders,
+  THEME_COLLECTIONS,
+  buildDaylineThemeTokens,
+  getContrastRatio,
+  selectUpNextActivity,
+  buildTodayHourlyWindow,
 } from './planner';
 import { DaylineStoreSchema, DEFAULT_PLANNER_MODULES } from '../schema/dayline';
 import { analyzeAndProposeSchedule, proposeAdaptiveReschedule } from './scheduler';
@@ -61,7 +66,11 @@ import {
   compareHlc,
 } from './syncEngine';
 import { toMinorUnits, fromMinorUnits } from './planner';
-import { createInitialSeedStore } from '../data/seed';
+import {
+  createEmptyWorkspaceStore,
+  createInitialSeedStore,
+  stripUntouchedSeedRecords,
+} from '../data/seed';
 import type {
   ClassSchedule,
   FinancialAccount,
@@ -832,6 +841,112 @@ test('Quick Capture parser, Assistant privacy boundary, adaptive reschedule, and
   const notifs = buildNotificationCenterItems(store, todayStr, '12:00');
   assert.ok(Array.isArray(notifs));
 });
+
+test('Dayline 2.0 Theme Collections, Soft Charcoal Dark Mode, WCAG Contrast Guard & Today Selectors', () => {
+  assert.equal(THEME_COLLECTIONS.length, 9);
+  const sigBlue = THEME_COLLECTIONS.find((p) => p.id === 'signature_blue');
+  assert.ok(sigBlue);
+  assert.equal(sigBlue.lightPrimary, '#80B5EF');
+  assert.equal(sigBlue.lightAccent, '#193B60');
+
+  const lightTokens = buildDaylineThemeTokens(sigBlue, false);
+  assert.equal(lightTokens.bg, '#F7F8FA');
+  assert.equal(lightTokens.surface, '#FFFFFF');
+  assert.equal(lightTokens.accent, '#193B60');
+  assert.equal(lightTokens.accentInk, '#FFFFFF');
+  assert.ok(getContrastRatio(lightTokens.accent, lightTokens.surface) >= 4.5);
+
+  // Dark mode uses neutral Soft Charcoal across presets
+  const matcha = THEME_COLLECTIONS.find((p) => p.id === 'matcha')!;
+  const darkTokens = buildDaylineThemeTokens(matcha, true);
+  assert.equal(darkTokens.bg, '#202124');
+  assert.equal(darkTokens.surface, '#2C2D31');
+  assert.equal(darkTokens.surfaceElevated, '#383A40');
+  assert.equal(darkTokens.ink, '#F4F4F5');
+  assert.equal(darkTokens.accent, '#FFFFFF');
+  assert.equal(darkTokens.accentInk, '#202124');
+
+  // WCAG AA contrast guard automatically darkens pale custom light accent
+  const unsafeLight = buildDaylineThemeTokens({ lightPrimary: '#E5E7EB', lightAccent: '#F3F4F6' }, false);
+  assert.equal(unsafeLight.contrast.isValid, false);
+  assert.ok(getContrastRatio(unsafeLight.accent, unsafeLight.surface) >= 4.5);
+
+  // Today Up Next & Hourly Window selectors derive from real store data
+  const seed = createInitialSeedStore('dev-today');
+  const todayStr = seed.tasks.find((t) => !t.deletedAt && t.scheduledDate && t.status === 'pending')?.scheduledDate ?? '2026-12-06';
+  const upNextPartial = selectUpNextActivity(seed, todayStr, '09:05', 'en');
+  assert.ok(upNextPartial.title.length > 0);
+  assert.equal(upNextPartial.actionKind, 'continue'); // task-main-1 has 25 actualMinutes
+
+  const freshSeed = {
+    ...seed,
+    tasks: seed.tasks.map((t) => (t.id === 'task-main-1' ? { ...t, actualMinutes: 0 } : t)),
+    subtasks: seed.subtasks.map((s) => (s.taskId === 'task-main-1' ? { ...s, done: false } : s)),
+  };
+  const upNextFresh = selectUpNextActivity(freshSeed, todayStr, '09:05', 'en');
+  assert.equal(upNextFresh.actionKind, 'start_focus');
+
+  const hourly = buildTodayHourlyWindow(seed, todayStr, '09:05');
+  assert.equal(hourly.ticks.length, 5);
+  assert.ok(hourly.segments.length >= 1);
+  const totalWidth = hourly.segments.reduce((sum, s) => sum + s.widthPercent, 0);
+  assert.ok(Math.abs(totalWidth - 100) < 0.01);
+});
+
+test('Empty workspace store starts clean and seed cleanup preserves user-created and edited records', () => {
+  const empty = createEmptyWorkspaceStore('dev-empty');
+  assert.equal(DaylineStoreSchema.safeParse(empty).success, true);
+  assert.equal(empty.tasks.length, 0);
+  assert.equal(empty.projects.length, 0);
+  assert.equal(empty.plans.length, 0);
+  assert.equal(empty.habits.length, 0);
+  assert.equal(empty.classes.length, 0);
+  assert.equal(empty.medications.length, 0);
+  assert.equal(empty.reusableLists.length, 0);
+  assert.equal(empty.moneyEntries.length, 0);
+  assert.equal(empty.financialAccounts.length, 0);
+  assert.equal(empty.moneySettings.monthlyBudget, 0);
+  assert.equal(empty.preferences.assistantMemory.shortTermGoals.length, 0);
+  assert.equal(empty.preferences.assistantMemory.longTermGoals.length, 0);
+
+  // Empty Today selectors never crash and emit safe open-day fallback
+  const upNextEmpty = selectUpNextActivity(empty, '2026-12-06', '09:00', 'en');
+  assert.equal(upNextEmpty.actionKind, 'schedule');
+  assert.equal(upNextEmpty.entityId, null);
+
+  // Untouched seed store gets stripped cleanly down to zero synthetic records
+  const seed = createInitialSeedStore('dev-clean');
+  const cleanedSeed = stripUntouchedSeedRecords(seed);
+  assert.equal(cleanedSeed.changed, true);
+  assert.equal(cleanedSeed.store.tasks.length, 0);
+  assert.equal(cleanedSeed.store.projects.length, 0);
+  assert.equal(cleanedSeed.store.plans.length, 0);
+  assert.equal(cleanedSeed.store.habits.length, 0);
+  assert.equal(cleanedSeed.store.classes.length, 0);
+  assert.equal(cleanedSeed.store.medications.length, 0);
+  assert.equal(cleanedSeed.store.moneyEntries.length, 0);
+  assert.equal(cleanedSeed.store.moneySettings.monthlyBudget, 0);
+
+  // Mixed store keeps user-created records and user-edited seed records (version > 1)
+  const editedSeedTask = { ...seed.tasks[0], title: 'User edited task', version: 2 };
+  const userTask: Task = {
+    ...editedSeedTask,
+    id: 'user-task-custom',
+    title: 'My own real task',
+    version: 1,
+  };
+  const mixed = {
+    ...seed,
+    tasks: [editedSeedTask, userTask, ...seed.tasks.slice(1)],
+  };
+  const strippedMixed = stripUntouchedSeedRecords(mixed);
+  assert.equal(strippedMixed.store.tasks.length, 2);
+  assert.deepEqual(
+    strippedMixed.store.tasks.map((t) => t.id),
+    [editedSeedTask.id, 'user-task-custom']
+  );
+});
+
 
 
 

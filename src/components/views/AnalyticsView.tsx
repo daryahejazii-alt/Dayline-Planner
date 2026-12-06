@@ -295,7 +295,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ embedded = false }
                 onClick={() => selectTab(tab.id)}
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
                   active
-                    ? 'bg-[var(--dl-primary)] text-white shadow-xs'
+                    ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] shadow-xs'
                     : 'bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)] border border-[var(--dl-border-soft)]'
                 }`}
               >
@@ -418,7 +418,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ embedded = false }
                         ? 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
                         : d.score <= 4
                           ? 'bg-[var(--dl-secondary)] text-white'
-                          : 'bg-[var(--dl-primary)] text-white';
+                          : 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]';
                   const dayNum =
                     calSys === 'solar_hijri' ? isoToSolarHijri(d.iso).jd : Number(d.iso.slice(8, 10));
                   const fullDateLabel = formatDateLabel(d.iso, calSys, digits, false, lang);
@@ -595,7 +595,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ embedded = false }
                     notes: '',
                   })
                 }
-                className="rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold hover:bg-[var(--dl-primary-hover)]"
+                className="rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-4 py-2 text-xs font-semibold hover:bg-[var(--dl-accent-hover)]"
               >
                 {t.saveReflectionBtn}
               </button>

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_DASHBOARD_MODULES,
+  DEFAULT_MORE_MODULES,
   DEFAULT_PLANNER_MODULES,
   DaylineStoreSchema,
   LegacyV30BackupSchema,
@@ -28,6 +29,7 @@ import {
   type MenstrualCycleLog,
   type MoneyEntry,
   type MoneySettings,
+  type MoreModuleConfig,
   type OutboxMutation,
   type Plan,
   type PlannerModuleConfig,
@@ -35,6 +37,7 @@ import {
   type RecurrenceSeries,
   type Reflection,
   type ReusableList,
+  type SavedTheme,
   type SavingsGoal,
   type Season,
   type SeasonGoal,
@@ -405,6 +408,11 @@ interface DaylineContextValue {
 
   // Preferences, Home Widgets, Assistant, Notifications, App Lock & Sync
   updatePreferences: (patch: Partial<UserPreferences>) => void;
+  saveCustomTheme: (name: string) => void;
+  deleteCustomTheme: (id: string) => void;
+  restoreDefaultAppearance: () => void;
+  toggleFavoriteModule: (moduleId: string) => void;
+  updateMoreModules: (modules: MoreModuleConfig[]) => void;
   updateViewPreferences: (patch: Partial<ViewPreferences>) => void;
   updateDashboardModules: (modules: DashboardModuleConfig[]) => void;
   resetDashboardModulesDefault: () => void;
@@ -4122,7 +4130,118 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const updatePreferences = useCallback(
     (patch: Partial<UserPreferences>) => {
       mutateStore((prev, nowIso) => {
-        const nextPrefs = { ...prev.preferences, ...patch };
+        const syncedPatch = { ...patch };
+        if (syncedPatch.lightAccentColor && !syncedPatch.accentColor) {
+          syncedPatch.accentColor = syncedPatch.lightAccentColor;
+        } else if (syncedPatch.accentColor && !syncedPatch.lightAccentColor) {
+          syncedPatch.lightAccentColor = syncedPatch.accentColor;
+        }
+        const nextPrefs = { ...prev.preferences, ...syncedPatch };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const saveCustomTheme = useCallback(
+    (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      mutateStore((prev, nowIso) => {
+        const theme: SavedTheme = {
+          id: `theme-${crypto.randomUUID().slice(0, 8)}`,
+          name: trimmed,
+          lightPrimary: prev.preferences.primaryColor || '#80B5EF',
+          lightAccent: prev.preferences.lightAccentColor || prev.preferences.accentColor || '#193B60',
+          darkPrimary: prev.preferences.darkPrimaryColor || '#80B5EF',
+          darkAccent: prev.preferences.darkAccentColor || '#FFFFFF',
+        };
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          savedThemes: [theme, ...(prev.preferences.savedThemes ?? [])].slice(0, 12),
+          appearancePresetId: theme.id,
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+          toastText: prev.preferences.language === 'fa' ? `تم «${trimmed}» ذخیره شد` : `Theme "${trimmed}" saved`,
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteCustomTheme = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const nextSaved = (prev.preferences.savedThemes ?? []).filter((th) => th.id !== id);
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          savedThemes: nextSaved,
+          appearancePresetId: prev.preferences.appearancePresetId === id ? 'signature_blue' : prev.preferences.appearancePresetId,
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const restoreDefaultAppearance = useCallback(() => {
+    mutateStore((prev, nowIso) => {
+      const nextPrefs: UserPreferences = {
+        ...prev.preferences,
+        appearancePresetId: 'signature_blue',
+        primaryColor: '#80B5EF',
+        lightAccentColor: '#193B60',
+        accentColor: '#193B60',
+        darkPrimaryColor: '#80B5EF',
+        darkAccentColor: '#FFFFFF',
+        densityMode: 'compact',
+        showBrandCharacter: true,
+        interfaceAnimations: true,
+        reduceDecorativeMotion: false,
+      };
+      return {
+        next: { ...prev, preferences: nextPrefs },
+        mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        toastText: prev.preferences.language === 'fa' ? 'ظاهر پیش‌فرض دِی‌لاین بازیابی شد' : 'Default Dayline appearance restored',
+      };
+    });
+  }, [mutateStore, makeMutation]);
+
+  const toggleFavoriteModule = useCallback(
+    (moduleId: string) => {
+      mutateStore((prev, nowIso) => {
+        const current = prev.preferences.favoriteModules ?? ['inbox', 'focus', 'finance'];
+        const exists = current.includes(moduleId);
+        const nextFavs = exists ? current.filter((id) => id !== moduleId) : [...current, moduleId];
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          favoriteModules: nextFavs,
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateMoreModules = useCallback(
+    (modules: MoreModuleConfig[]) => {
+      mutateStore((prev, nowIso) => {
+        const list = modules.length > 0 ? modules : DEFAULT_MORE_MODULES;
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          moreModules: list.map((m, idx) => ({ ...m, order: idx })),
+        };
         return {
           next: { ...prev, preferences: nextPrefs },
           mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
@@ -5126,6 +5245,11 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       importGoogleCalendarEvents,
       exportTasksToGoogleCalendar,
       updatePreferences,
+      saveCustomTheme,
+      deleteCustomTheme,
+      restoreDefaultAppearance,
+      toggleFavoriteModule,
+      updateMoreModules,
       updateViewPreferences,
       updateDashboardModules,
       resetDashboardModulesDefault,
@@ -5307,6 +5431,11 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       importGoogleCalendarEvents,
       exportTasksToGoogleCalendar,
       updatePreferences,
+      saveCustomTheme,
+      deleteCustomTheme,
+      restoreDefaultAppearance,
+      toggleFavoriteModule,
+      updateMoreModules,
       updateViewPreferences,
       updateDashboardModules,
       resetDashboardModulesDefault,

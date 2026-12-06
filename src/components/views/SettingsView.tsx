@@ -7,7 +7,9 @@ import {
   ArrowUp,
   BarChart3,
   Bell,
+  BookmarkPlus,
   CalendarClock,
+  Check,
   CheckCircle2,
   Cloud,
   DatabaseBackup,
@@ -21,6 +23,8 @@ import {
   Lock,
   LogOut,
   Mail,
+  Monitor,
+  Moon,
   Palette,
   PencilLine,
   RefreshCw,
@@ -29,6 +33,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Sun,
   Tag as TagIcon,
   Timer,
   Trash2,
@@ -37,6 +42,7 @@ import {
 } from 'lucide-react';
 import { useDayline, type SettingsSection } from '../../state/DaylineContext';
 import { formatDateLabel, formatDigits } from '../../core/calendar';
+import { THEME_COLLECTIONS, buildDaylineThemeTokens, normalizeHexColor } from '../../core/planner';
 import { getTranslations } from '../../i18n/translations';
 import { PWAInstallButton } from '../pwa/PWABanners';
 import { ClassesModuleView, ListsModuleView, TagsManagerView } from './PersonalModules';
@@ -51,16 +57,6 @@ import {
   type SwipeAction,
 } from '../../schema/dayline';
 
-const NAVY_PRESETS = [
-  { hex: '#193B60', label: 'Deep Ocean' },
-  { hex: '#27466B', label: 'Slate Blue' },
-  { hex: '#142D50', label: 'Classic Navy' },
-  { hex: '#1F4E5F', label: 'Deep Teal' },
-  { hex: '#2F6F5E', label: 'Forest' },
-  { hex: '#4E4172', label: 'Plum' },
-  { hex: '#8A4B2A', label: 'Terracotta' },
-];
-
 export const SettingsView: React.FC = () => {
   const {
     store,
@@ -73,6 +69,9 @@ export const SettingsView: React.FC = () => {
     openPlannerSection,
     openInsights,
     updatePreferences,
+    saveCustomTheme,
+    deleteCustomTheme,
+    restoreDefaultAppearance,
     updatePlannerModules,
     resetPlannerModulesDefault,
     resetDashboardModulesDefault,
@@ -97,6 +96,9 @@ export const SettingsView: React.FC = () => {
     applyV30Migration,
     rollbackMigration,
   } = useDayline();
+
+  const [previewModeOverride, setPreviewModeOverride] = useState<'auto' | 'light' | 'dark'>('auto');
+  const [customThemeName, setCustomThemeName] = useState('');
 
   // Auth states (Email OTP default, Google, optional password fallback)
   const [otpEmail, setOtpEmail] = useState('');
@@ -395,14 +397,15 @@ export const SettingsView: React.FC = () => {
   };
 
   const MODULE_NAMES: Record<string, { en: string; fa: string }> = {
-    overview: { en: 'Progress & Capacity Overview', fa: 'نمای کلی پیشرفت و ظرفیت' },
-    priorities: { en: 'Top 3 Priorities', fa: '۳ اولویت اصلی' },
+    up_next: { en: 'Up Next Activity Banner', fa: 'کارت فعالیت بعدی (Up Next)' },
+    overview: { en: 'Daily Progress & Workload', fa: 'پیشرفت روزانه و حجم کار' },
+    tasks: { en: 'My Tasks & Pinned Priorities', fa: 'کارهای من و اولویت‌های سنجاق‌شده' },
     deadlines: { en: 'Upcoming Deadlines', fa: 'ددلاین‌های پیش‌رو' },
-    hourly_preview: { en: 'Hourly Schedule Preview', fa: 'پیش‌نمایش برنامه ساعتی' },
-    tasks: { en: 'Today Tasks & Rollover', fa: 'کارهای امروز و مرور معوق‌ها' },
-    habits: { en: "Today's Habits", fa: 'عادت‌های امروز' },
-    classes: { en: "Today's Classes", fa: 'کلاس‌های امروز' },
-    health_meds: { en: 'Health & Medicine', fa: 'سلامت و دارو' },
+    hourly_preview: { en: 'Hourly Schedule Strip', fa: 'نوار برنامه ساعتی' },
+    habits: { en: 'Daily Overview — Habits', fa: 'مرور روزانه — عادت‌ها' },
+    classes: { en: 'Daily Overview — Classes', fa: 'مرور روزانه — کلاس‌ها' },
+    health_meds: { en: 'Daily Overview — Health & Meds', fa: 'مرور روزانه — سلامت و دارو' },
+    money: { en: 'Daily Overview — Money', fa: 'مرور روزانه — امور مالی' },
   };
 
   return (
@@ -502,7 +505,7 @@ export const SettingsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void confirmGoogleCreateAccount()}
-                  className="rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold"
+                  className="rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-4 py-2 text-xs font-semibold hover:bg-[var(--dl-accent-hover)]"
                 >
                   {isFa ? 'بله، حساب ساخته شود' : 'Confirm & Create Account'}
                 </button>
@@ -573,7 +576,7 @@ export const SettingsView: React.FC = () => {
                       <button
                         type="submit"
                         disabled={authBusy}
-                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold hover:bg-[var(--dl-primary-hover)] disabled:opacity-60 min-h-[42px]"
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-4 py-2 text-xs font-semibold hover:bg-[var(--dl-accent-hover)] disabled:opacity-60 min-h-[42px]"
                       >
                         <Mail className="w-4 h-4" />
                         <span>{t.sendCodeBtn}</span>
@@ -617,7 +620,7 @@ export const SettingsView: React.FC = () => {
                         <button
                           type="submit"
                           disabled={authBusy}
-                          className="flex-1 rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold min-h-[42px]"
+                          className="flex-1 rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] px-4 py-2 text-xs font-semibold min-h-[42px]"
                         >
                           {t.verifyCodeBtn}
                         </button>
@@ -690,7 +693,7 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="submit"
                       disabled={authBusy}
-                      className="rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold"
+                      className="rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] px-4 py-2 text-xs font-semibold"
                     >
                       {pwMode === 'login' ? t.signInBtn : t.registerBtn}
                     </button>
@@ -712,302 +715,803 @@ export const SettingsView: React.FC = () => {
         </div>
       )}
 
-      {/* 2. APPEARANCE & LOCALIZATION */}
-      {settingsSection === 'appearance' && (
-        <div
-          data-testid="settings-card-appearance"
-          className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-5"
-        >
-          <div>
-            <h2 className="text-base font-bold text-[var(--dl-ink)]">{t.settingsTitle}</h2>
-            <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">{t.settingsDesc}</p>
-          </div>
+      {/* 2. APPEARANCE STUDIO & LOCALIZATION */}
+      {settingsSection === 'appearance' && (() => {
+        const systemDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+        const effectiveAppDark =
+          store.preferences.themeMode === 'dark' || (store.preferences.themeMode === 'system' && systemDark);
+        const isDarkPreview = previewModeOverride === 'auto' ? effectiveAppDark : previewModeOverride === 'dark';
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.themeModeLabel}</label>
-              <select
-                value={store.preferences.themeMode}
-                onChange={(e) => updatePreferences({ themeMode: e.target.value as 'system' | 'light' | 'dark' })}
-                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
-              >
-                <option value="system">{t.themeSystem}</option>
-                <option value="light">{t.themeLight}</option>
-                <option value="dark">{t.themeDark}</option>
-              </select>
-            </div>
+        const lightPrimary = store.preferences.primaryColor || '#80B5EF';
+        const lightAccent = store.preferences.lightAccentColor || store.preferences.accentColor || '#193B60';
+        const darkPrimary = store.preferences.darkPrimaryColor || '#80B5EF';
+        const darkAccent = store.preferences.darkAccentColor || '#FFFFFF';
 
-            <div>
-              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.languageLabel}</label>
-              <select
-                data-testid="pref-language-select"
-                value={store.preferences.language}
-                onChange={(e) => {
-                  const nextLang = e.target.value as 'en' | 'fa';
-                  updatePreferences({
-                    language: nextLang,
-                    digitStyle: nextLang === 'fa' ? 'persian' : 'latin',
-                  });
-                }}
-                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
-              >
-                <option value="en">{t.languageEn}</option>
-                <option value="fa">{t.languageFa}</option>
-              </select>
-            </div>
+        const previewTokens = buildDaylineThemeTokens(
+          { lightPrimary, lightAccent, darkPrimary, darkAccent, accentColor: lightAccent },
+          isDarkPreview
+        );
+        const lightReport = buildDaylineThemeTokens(
+          { lightPrimary, lightAccent, darkPrimary, darkAccent, accentColor: lightAccent },
+          false
+        ).contrast;
+        const darkReport = buildDaylineThemeTokens(
+          { lightPrimary, lightAccent, darkPrimary, darkAccent, accentColor: lightAccent },
+          true
+        ).contrast;
+        const allContrastWarnings = Array.from(new Set([...lightReport.warnings, ...darkReport.warnings]));
 
-            <div>
-              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.primaryCalLabel}</label>
-              <select
-                value={store.preferences.primaryCalendar}
-                onChange={(e) => updatePreferences({ primaryCalendar: e.target.value as 'gregorian' | 'solar_hijri' })}
-                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
-              >
-                <option value="gregorian">{t.calGregorian}</option>
-                <option value="solar_hijri">{t.calSolarHijri}</option>
-              </select>
-            </div>
+        const handleHexInput = (
+          field: 'primaryColor' | 'lightAccentColor' | 'darkPrimaryColor' | 'darkAccentColor',
+          rawValue: string
+        ) => {
+          const clean = rawValue.startsWith('#') ? rawValue : `#${rawValue}`;
+          const normalized = normalizeHexColor(clean, '');
+          if (!normalized || normalized.length !== 7) return;
+          if (field === 'lightAccentColor') {
+            updatePreferences({ lightAccentColor: normalized, accentColor: normalized, appearancePresetId: 'custom' });
+          } else {
+            updatePreferences({ [field]: normalized, appearancePresetId: 'custom' });
+          }
+        };
 
-            <div>
-              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.digitStyleLabel}</label>
-              <select
-                value={store.preferences.digitStyle}
-                onChange={(e) => updatePreferences({ digitStyle: e.target.value as 'latin' | 'persian' })}
-                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
-              >
-                <option value="latin">{t.digitsLatin}</option>
-                <option value="persian">{t.digitsPersian}</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.firstDayLabel}</label>
-              <select
-                value={store.preferences.firstDayOfWeek}
-                onChange={(e) => updatePreferences({ firstDayOfWeek: e.target.value as 'monday' | 'saturday' })}
-                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
-              >
-                <option value="monday">{t.weekMonday}</option>
-                <option value="saturday">{t.weekSaturday}</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.workspaceNameLabel}</label>
-              <input
-                type="text"
-                value={store.preferences.displayName}
-                onChange={(e) => updatePreferences({ displayName: e.target.value })}
-                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
-              />
-            </div>
-          </div>
-
-          {/* Navy / Custom Accent Color Swatches */}
-          <div className="space-y-2 pt-2 border-t border-[var(--dl-border-soft)]">
-            <label className="block text-xs font-medium text-[var(--dl-ink-muted)]">{t.accentColorLabel}</label>
-            <div className="flex flex-wrap items-center gap-2.5">
-              {NAVY_PRESETS.map((preset) => (
-                <button
-                  key={preset.hex}
-                  type="button"
-                  onClick={() => updatePreferences({ accentColor: preset.hex })}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
-                    store.preferences.accentColor.toLowerCase() === preset.hex.toLowerCase()
-                      ? 'border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
-                      : 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)]'
-                  }`}
-                >
-                  <span className="h-3.5 w-3.5 rounded-full" style={{ backgroundColor: preset.hex }} />
-                  <span>{preset.label}</span>
-                </button>
-              ))}
-              <label className="inline-flex items-center gap-2 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-1.5 text-xs text-[var(--dl-ink-muted)]">
-                <span>{t.customColorLabel}</span>
-                <input
-                  type="color"
-                  value={store.preferences.accentColor}
-                  onChange={(e) => updatePreferences({ accentColor: e.target.value })}
-                  className="h-6 w-7 cursor-pointer bg-transparent border-0"
-                />
-              </label>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-4">
-            <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={store.preferences.showDualDates}
-                onChange={(e) => updatePreferences({ showDualDates: e.target.checked })}
-                className="h-4 w-4 accent-[var(--dl-primary)]"
-              />
-              <span>{t.showDualDatesLabel}</span>
-            </label>
-
-            <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
-              <input
-                type="checkbox"
-                data-testid="pref-reduce-motion"
-                checked={store.preferences.reduceDecorativeMotion ?? false}
-                onChange={(e) => updatePreferences({ reduceDecorativeMotion: e.target.checked })}
-                className="h-4 w-4 accent-[var(--dl-primary)]"
-              />
-              <span>{isFa ? 'کاهش انیمیشن‌های تزئینی' : 'Reduce decorative motion'}</span>
-            </label>
-          </div>
-
-          {/* Density Mode & Mobile Swipe Gestures */}
-          <div className="pt-4 border-t border-[var(--dl-border-soft)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
-            <div>
-              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
-                {isFa ? 'تراکم نمایش (Density)' : 'UI Density'}
-              </label>
-              <select
-                data-testid="pref-density-select"
-                value={store.preferences.densityMode ?? 'compact'}
-                onChange={(e) => updatePreferences({ densityMode: e.target.value as DensityMode })}
-                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
-              >
-                <option value="compact">{isFa ? 'فشرده (پیش‌فرض)' : 'Compact (Default)'}</option>
-                <option value="comfortable">{isFa ? 'راحت / بازتر' : 'Comfortable'}</option>
-              </select>
-            </div>
-
-            <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer min-h-[42px]">
-              <input
-                type="checkbox"
-                checked={store.preferences.swipeActionsEnabled ?? true}
-                onChange={(e) => updatePreferences({ swipeActionsEnabled: e.target.checked })}
-                className="h-4 w-4 accent-[var(--dl-primary)]"
-              />
-              <span>{isFa ? 'فعال‌سازی کشیدن (Swipe) در موبایل' : 'Enable mobile swipe gestures'}</span>
-            </label>
-
-            <div>
-              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
-                {isFa ? 'عملکرد کشیدن به راست' : 'Swipe right action'}
-              </label>
-              <select
-                value={store.preferences.swipeRightAction ?? 'complete'}
-                disabled={store.preferences.swipeActionsEnabled === false}
-                onChange={(e) => updatePreferences({ swipeRightAction: e.target.value as SwipeAction })}
-                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs min-h-[42px] disabled:opacity-50"
-              >
-                <option value="complete">{isFa ? 'تکمیل کار' : 'Complete'}</option>
-                <option value="tomorrow">{isFa ? 'انتقال به فردا' : 'Move to Tomorrow'}</option>
-                <option value="archive">{isFa ? 'بایگانی' : 'Archive'}</option>
-                <option value="none">{isFa ? 'غیرفعال' : 'None'}</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
-                {isFa ? 'عملکرد کشیدن به چپ' : 'Swipe left action'}
-              </label>
-              <select
-                value={store.preferences.swipeLeftAction ?? 'actions'}
-                disabled={store.preferences.swipeActionsEnabled === false}
-                onChange={(e) => updatePreferences({ swipeLeftAction: e.target.value as SwipeAction })}
-                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs min-h-[42px] disabled:opacity-50"
-              >
-                <option value="actions">{isFa ? 'نمایش دکمه‌های ویرایش، حذف و بیشتر (پیش‌فرض)' : 'Reveal Edit, Delete & More (Default)'}</option>
-                <option value="tomorrow">{isFa ? 'نمایش دکمه‌ها (+ انتقال به فردا)' : 'Reveal Actions (+ Move to Tomorrow)'}</option>
-                <option value="complete">{isFa ? 'تکمیل سریع' : 'Quick Complete'}</option>
-                <option value="archive">{isFa ? 'بایگانی سریع' : 'Quick Archive'}</option>
-                <option value="none">{isFa ? 'غیرفعال' : 'None'}</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Personalize Dayline & PIN App Lock */}
-          <div className="pt-4 border-t border-[var(--dl-border-soft)] grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-4 flex flex-wrap items-center justify-between gap-3">
+        return (
+          <div
+            data-testid="settings-card-appearance"
+            className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-6"
+          >
+            {/* Header + Restore Default */}
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <div className="text-xs font-bold text-[var(--dl-ink)]">
-                  {isFa ? 'شخصی‌سازی و راهنمای شروع' : 'Personalize Dayline'}
-                </div>
-                <p className="text-[11px] text-[var(--dl-ink-muted)] mt-0.5">
+                <h2 className="font-editorial text-lg font-bold text-[var(--dl-ink)]">
+                  {isFa ? 'استودیو ظاهر و شخصی‌سازی' : 'Appearance Studio'}
+                </h2>
+                <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
                   {isFa
-                    ? 'ویزارد اختیاری برای تنظیم ساعت کار، تم و تمرکز اولیه.'
-                    : 'Re-open the optional setup wizard for focus goals, hours & theme.'}
+                    ? 'حالت روشن و تیره مستقل (خاکستری نرم)، مجموعه تم‌ها، رنگ‌های دلخواه، تراکم و بومی‌سازی.'
+                    : 'Theme collections, independent Light & Soft Charcoal Dark colors, live WCAG preview & localization.'}
                 </p>
               </div>
               <button
                 type="button"
-                data-testid="launch-onboarding-btn"
-                onClick={() => setOnboardingOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
+                data-testid="restore-appearance-btn"
+                onClick={() => {
+                  restoreDefaultAppearance();
+                  setPreviewModeOverride('auto');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs font-semibold text-[var(--dl-ink)] hover:border-[var(--dl-brand)] min-h-[40px]"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{isFa ? 'شروع راهنما' : 'Launch Wizard'}</span>
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{t.restoreAppearanceBtn}</span>
               </button>
             </div>
 
-            <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-xs font-bold text-[var(--dl-ink)] flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5 text-[var(--dl-primary)]" />
-                  <span>{isFa ? 'قفل برنامه با پین (PIN)' : 'Session App Lock (PIN)'}</span>
+            {/* Theme Mode + Live Preview */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div className="lg:col-span-5 space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--dl-ink-muted)] mb-2">
+                    {t.themeModeLabel}
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'light', label: t.themeLight, icon: Sun },
+                        { id: 'dark', label: t.themeDark, icon: Moon },
+                        { id: 'system', label: t.themeSystem, icon: Monitor },
+                      ] as const
+                    ).map((mode) => {
+                      const MIcon = mode.icon;
+                      const active = store.preferences.themeMode === mode.id;
+                      return (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          data-testid={`theme-mode-${mode.id}`}
+                          onClick={() => {
+                            updatePreferences({ themeMode: mode.id });
+                            setPreviewModeOverride('auto');
+                          }}
+                          className={`flex flex-col items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors min-h-[60px] ${
+                            active
+                              ? 'border-transparent bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]'
+                              : 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] hover:border-[var(--dl-brand)]'
+                          }`}
+                        >
+                          <MIcon className="w-4 h-4" />
+                          <span>{mode.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <span className="text-[11px] font-medium text-[var(--dl-ink-muted)]">
-                  {store.preferences.appLockEnabled
-                    ? isFa
-                      ? 'فعال'
-                      : 'Enabled'
-                    : isFa
-                      ? 'غیرفعال'
-                      : 'Off'}
+
+                {/* Live WCAG AA Contrast Validator */}
+                <div
+                  data-testid="contrast-validator-card"
+                  className={`rounded-xl border p-3.5 space-y-2 ${
+                    allContrastWarnings.length === 0
+                      ? 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)]'
+                      : 'border-amber-400/70 bg-amber-50/70 dark:bg-amber-950/20'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[var(--dl-ink)] flex items-center gap-1.5">
+                      {allContrastWarnings.length === 0 ? (
+                        <CheckCircle2 className="w-4 h-4 text-[var(--dl-success)]" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-[var(--dl-warning)]" />
+                      )}
+                      <span>
+                        {allContrastWarnings.length === 0
+                          ? isFa
+                            ? 'تضاد رنگ WCAG AA تایید شد'
+                            : 'WCAG AA Contrast Verified'
+                          : t.contrastWarningTitle}
+                      </span>
+                    </span>
+                    <span className="text-[11px] font-mono tabular-nums text-[var(--dl-ink-muted)]">
+                      {formatDigits(previewTokens.contrast.accentButtonInkRatio, digits)}:1
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
+                    <span>
+                      {isFa ? 'کنتراست دکمه اصلی' : 'CTA ink ratio'}:{' '}
+                      <strong className="text-[var(--dl-ink)]">{formatDigits(previewTokens.contrast.accentButtonInkRatio, digits)}:1</strong>
+                    </span>
+                    <span>
+                      {isFa ? 'کنتراست روی کارت' : 'Surface ratio'}:{' '}
+                      <strong className="text-[var(--dl-ink)]">{formatDigits(previewTokens.contrast.accentContrastOnSurface, digits)}:1</strong>
+                    </span>
+                  </div>
+                  {allContrastWarnings.length > 0 && (
+                    <ul className="space-y-1 text-[11px] text-amber-800 dark:text-amber-300">
+                      {allContrastWarnings.map((w) => (
+                        <li key={w}>• {w}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+
+              {/* Interactive Live Theme Preview Card */}
+              <div className="lg:col-span-7 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[var(--dl-ink-muted)]">
+                    {isFa ? 'پیش‌نمایش زنده' : 'Live Theme Preview'}
+                  </span>
+                  <div className="inline-flex rounded-lg bg-[var(--dl-surface-muted)] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewModeOverride('light')}
+                      className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                        !isDarkPreview ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs' : 'text-[var(--dl-ink-muted)]'
+                      }`}
+                    >
+                      {t.themeLight}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewModeOverride('dark')}
+                      className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                        isDarkPreview ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs' : 'text-[var(--dl-ink-muted)]'
+                      }`}
+                    >
+                      {t.themeDark}
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  data-testid="appearance-live-preview"
+                  className="rounded-2xl border p-4 space-y-3 transition-colors"
+                  style={{
+                    backgroundColor: previewTokens.bg,
+                    borderColor: previewTokens.border,
+                    color: previewTokens.ink,
+                  }}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-editorial text-lg font-bold tracking-tight">
+                      Today<span style={{ color: previewTokens.brandPrimary }}>.</span>
+                    </span>
+                    <span className="text-[11px] font-medium" style={{ color: previewTokens.inkMuted }}>
+                      {isDarkPreview ? 'Soft Charcoal #202124' : 'Neutral Canvas #F7F8FA'}
+                    </span>
+                  </div>
+
+                  {/* Mini Up Next Card */}
+                  <div
+                    className="rounded-xl border p-3 flex items-center justify-between gap-3"
+                    style={{
+                      background: `linear-gradient(155deg, ${previewTokens.upNextTop} 0%, ${previewTokens.upNextBottom} 100%)`,
+                      borderColor: previewTokens.borderSoft,
+                    }}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[9px] font-bold uppercase tracking-wider" style={{ color: previewTokens.primaryText }}>
+                        {isFa ? 'برنامه بعدی · ۲۵ دقیقه' : 'UP NEXT · 25M'}
+                      </div>
+                      <div className="text-xs font-bold truncate mt-0.5" style={{ color: previewTokens.ink }}>
+                        {isFa ? 'جلسه تمرکز' : 'Focus session'}
+                      </div>
+                    </div>
+                    <span
+                      className="rounded-lg px-2.5 py-1.5 text-[11px] font-semibold shrink-0"
+                      style={{ backgroundColor: previewTokens.accent, color: previewTokens.accentInk }}
+                    >
+                      {isFa ? 'شروع تمرکز' : 'Start focus'}
+                    </span>
+                  </div>
+
+                  {/* Mini Progress + Neutral Task Row */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div
+                      className="rounded-xl border p-2.5 flex items-center justify-between"
+                      style={{ backgroundColor: previewTokens.surface, borderColor: previewTokens.border }}
+                    >
+                      <div>
+                        <div className="text-[10px]" style={{ color: previewTokens.inkMuted }}>
+                          {isFa ? 'پیشرفت' : 'Progress'}
+                        </div>
+                        <div className="text-sm font-bold tabular-nums">{formatDigits(60, digits)}{isFa ? '٪' : '%'}</div>
+                      </div>
+                      <svg className="w-7 h-7 -rotate-90" viewBox="0 0 28 28" aria-hidden="true">
+                        <circle cx="14" cy="14" r="10" fill="none" strokeWidth="3" stroke={previewTokens.surfaceMuted} />
+                        <circle
+                          cx="14"
+                          cy="14"
+                          r="10"
+                          fill="none"
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                          strokeDasharray={`${2 * Math.PI * 10}`}
+                          strokeDashoffset={`${2 * Math.PI * 10 * 0.4}`}
+                          stroke={previewTokens.brandPrimary}
+                        />
+                      </svg>
+                    </div>
+                    <div
+                      className="rounded-xl border p-2.5 flex items-center gap-2"
+                      style={{ backgroundColor: previewTokens.surface, borderColor: previewTokens.border }}
+                    >
+                      <span
+                        className="h-4 w-4 rounded-[5px] border shrink-0"
+                        style={{ borderColor: previewTokens.borderInput }}
+                      />
+                      <span className="text-xs font-medium truncate">
+                        {isFa ? 'نمونه اولویت روز' : 'Daily priority'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 9 Theme Collections (TickTick-inspired) */}
+            <div className="space-y-3 pt-4 border-t border-[var(--dl-border-soft)]">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-[var(--dl-ink-muted)]">
+                  {t.themeCollectionsLabel} ({formatDigits(THEME_COLLECTIONS.length, digits)})
+                </label>
+                <span className="text-[11px] text-[var(--dl-ink-subtle)]">
+                  {isFa ? 'طراحی مستقل برای روز و شب' : 'Dual-calibrated Light + Soft Charcoal Dark'}
                 </span>
               </div>
-              <p className="text-[11px] text-[var(--dl-ink-muted)] leading-relaxed">
-                {isFa
-                  ? 'قفل پین در مرورگر، دسترسی محلی این نشست را محافظت می‌کند (برای Face ID بومی به اپلیکیشن سیستم‌عامل نیاز است).'
-                  : 'Browser PIN locks your local web session in this browser. Native OS biometrics (Face ID / Touch ID) are not directly available in a standard web PWA.'}
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                {THEME_COLLECTIONS.map((preset) => {
+                  const selected = store.preferences.appearancePresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`theme-preset-${preset.id}`}
+                      onClick={() =>
+                        updatePreferences({
+                          appearancePresetId: preset.id,
+                          primaryColor: preset.lightPrimary,
+                          lightAccentColor: preset.lightAccent,
+                          accentColor: preset.lightAccent,
+                          darkPrimaryColor: preset.darkPrimary,
+                          darkAccentColor: preset.darkAccent,
+                        })
+                      }
+                      className={`rounded-xl border px-3 py-2.5 text-start transition-colors flex items-center justify-between gap-2 min-h-[48px] ${
+                        selected
+                          ? 'border-[var(--dl-brand)] bg-[var(--dl-brand-tint)]'
+                          : 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] hover:border-[var(--dl-brand)]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="flex items-center -space-x-1 rtl:space-x-reverse shrink-0">
+                          <span
+                            className="h-4 w-4 rounded-full border border-white/80 dark:border-black/40"
+                            style={{ backgroundColor: preset.lightPrimary }}
+                          />
+                          <span
+                            className="h-4 w-4 rounded-full border border-white/80 dark:border-black/40"
+                            style={{ backgroundColor: preset.lightAccent }}
+                          />
+                        </span>
+                        <span className="text-xs font-semibold text-[var(--dl-ink)] truncate">
+                          {isFa ? preset.nameFa : preset.name}
+                        </span>
+                      </div>
+                      {selected && <Check className="w-3.5 h-3.5 text-[var(--dl-primary-text)] shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Independent Light & Dark Custom Pickers */}
+            <div className="pt-4 border-t border-[var(--dl-border-soft)] grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 space-y-3">
+                <div className="text-xs font-bold text-[var(--dl-ink)] flex items-center gap-1.5">
+                  <Sun className="w-3.5 h-3.5 text-[var(--dl-primary-text)]" />
+                  <span>{isFa ? 'رنگ‌های اختصاصی حالت روشن (60-30-10)' : 'Light Mode Colors (60–30–10)'}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="space-y-1 text-[11px] text-[var(--dl-ink-muted)]">
+                    <span>{isFa ? 'رنگ اصلی (۳۰٪ هایلایت)' : 'Primary highlight (30%)'}</span>
+                    <div className="flex items-center gap-2 rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2 py-1.5">
+                      <input
+                        type="color"
+                        aria-label="Light primary color"
+                        value={normalizeHexColor(lightPrimary, '#80B5EF')}
+                        onChange={(e) => updatePreferences({ primaryColor: e.target.value, appearancePresetId: 'custom' })}
+                        className="h-6 w-7 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <input
+                        type="text"
+                        dir="ltr"
+                        defaultValue={normalizeHexColor(lightPrimary, '#80B5EF')}
+                        key={`lp-${lightPrimary}`}
+                        onBlur={(e) => handleHexInput('primaryColor', e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleHexInput('primaryColor', e.currentTarget.value);
+                        }}
+                        className="w-full bg-transparent text-xs font-mono text-[var(--dl-ink)] focus:outline-none"
+                      />
+                    </div>
+                  </label>
+                  <label className="space-y-1 text-[11px] text-[var(--dl-ink-muted)]">
+                    <span>{isFa ? 'رنگ تاکیدی (۱۰٪ دکمه)' : 'Accent CTA color (10%)'}</span>
+                    <div className="flex items-center gap-2 rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2 py-1.5">
+                      <input
+                        type="color"
+                        aria-label="Light accent color"
+                        value={normalizeHexColor(lightAccent, '#193B60')}
+                        onChange={(e) =>
+                          updatePreferences({
+                            lightAccentColor: e.target.value,
+                            accentColor: e.target.value,
+                            appearancePresetId: 'custom',
+                          })
+                        }
+                        className="h-6 w-7 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <input
+                        type="text"
+                        dir="ltr"
+                        data-testid="light-accent-hex-input"
+                        defaultValue={normalizeHexColor(lightAccent, '#193B60')}
+                        key={`la-${lightAccent}`}
+                        onBlur={(e) => handleHexInput('lightAccentColor', e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleHexInput('lightAccentColor', e.currentTarget.value);
+                        }}
+                        className="w-full bg-transparent text-xs font-mono text-[var(--dl-ink)] focus:outline-none"
+                      />
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3.5 space-y-3">
+                <div className="text-xs font-bold text-[var(--dl-ink)] flex items-center gap-1.5">
+                  <Moon className="w-3.5 h-3.5 text-[var(--dl-primary-text)]" />
+                  <span>{isFa ? 'رنگ‌های اختصاصی حالت تاریک (خاکستری نرم)' : 'Dark Mode Colors (Soft Charcoal)'}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="space-y-1 text-[11px] text-[var(--dl-ink-muted)]">
+                    <span>{isFa ? 'رنگ اصلی تیره' : 'Dark primary highlight'}</span>
+                    <div className="flex items-center gap-2 rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2 py-1.5">
+                      <input
+                        type="color"
+                        aria-label="Dark primary color"
+                        value={normalizeHexColor(darkPrimary, '#80B5EF')}
+                        onChange={(e) => updatePreferences({ darkPrimaryColor: e.target.value, appearancePresetId: 'custom' })}
+                        className="h-6 w-7 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <input
+                        type="text"
+                        dir="ltr"
+                        defaultValue={normalizeHexColor(darkPrimary, '#80B5EF')}
+                        key={`dp-${darkPrimary}`}
+                        onBlur={(e) => handleHexInput('darkPrimaryColor', e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleHexInput('darkPrimaryColor', e.currentTarget.value);
+                        }}
+                        className="w-full bg-transparent text-xs font-mono text-[var(--dl-ink)] focus:outline-none"
+                      />
+                    </div>
+                  </label>
+                  <label className="space-y-1 text-[11px] text-[var(--dl-ink-muted)]">
+                    <span>{isFa ? 'دکمه تاکیدی تیره' : 'Dark CTA button'}</span>
+                    <div className="flex items-center gap-2 rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2 py-1.5">
+                      <input
+                        type="color"
+                        aria-label="Dark accent color"
+                        value={normalizeHexColor(darkAccent, '#FFFFFF')}
+                        onChange={(e) => updatePreferences({ darkAccentColor: e.target.value, appearancePresetId: 'custom' })}
+                        className="h-6 w-7 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <input
+                        type="text"
+                        dir="ltr"
+                        defaultValue={normalizeHexColor(darkAccent, '#FFFFFF')}
+                        key={`da-${darkAccent}`}
+                        onBlur={(e) => handleHexInput('darkAccentColor', e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleHexInput('darkAccentColor', e.currentTarget.value);
+                        }}
+                        className="w-full bg-transparent text-xs font-mono text-[var(--dl-ink)] focus:outline-none"
+                      />
+                    </div>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* Saved Personal Themes */}
+            <div className="pt-4 border-t border-[var(--dl-border-soft)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--dl-ink-muted)]">
+                  {isFa ? 'تم‌های ذخیره‌شده من' : 'Saved Personal Themes'}
+                </span>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!customThemeName.trim()) return;
+                    saveCustomTheme(customThemeName);
+                    setCustomThemeName('');
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    data-testid="save-theme-name-input"
+                    value={customThemeName}
+                    onChange={(e) => setCustomThemeName(e.target.value)}
+                    placeholder={isFa ? 'نام تم جدید...' : 'Theme name...'}
+                    className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-1.5 text-xs text-[var(--dl-ink)] min-h-[36px]"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="save-theme-btn"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--dl-accent-hover)] min-h-[36px]"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    <span>{t.saveThemeBtn}</span>
+                  </button>
+                </form>
+              </div>
+
+              {(store.preferences.savedThemes ?? []).length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {(store.preferences.savedThemes ?? []).map((th) => {
+                    const active = store.preferences.appearancePresetId === th.id;
+                    return (
+                      <div
+                        key={th.id}
+                        className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs ${
+                          active
+                            ? 'border-[var(--dl-brand)] bg-[var(--dl-brand-tint)] text-[var(--dl-ink)]'
+                            : 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updatePreferences({
+                              appearancePresetId: th.id,
+                              primaryColor: th.lightPrimary,
+                              lightAccentColor: th.lightAccent,
+                              accentColor: th.lightAccent,
+                              darkPrimaryColor: th.darkPrimary,
+                              darkAccentColor: th.darkAccent,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 font-semibold"
+                        >
+                          <span className="h-3 w-3 rounded-full" style={{ backgroundColor: th.lightPrimary }} />
+                          <span className="h-3 w-3 rounded-full" style={{ backgroundColor: th.lightAccent }} />
+                          <span>{th.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteCustomTheme(th.id)}
+                          aria-label={`Delete ${th.name}`}
+                          className="text-[var(--dl-ink-subtle)] hover:text-[var(--dl-danger)]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Density, Brand Character, Animations & Dual Dates */}
+            <div className="pt-4 border-t border-[var(--dl-border-soft)] space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-end">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                    {isFa ? 'تراکم نمایش (Density)' : 'UI Density'}
+                  </label>
+                  <select
+                    data-testid="pref-density-select"
+                    value={store.preferences.densityMode ?? 'compact'}
+                    onChange={(e) => updatePreferences({ densityMode: e.target.value as DensityMode })}
+                    className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
+                  >
+                    <option value="compact">{isFa ? 'فشرده (پیش‌فرض)' : 'Compact (Default)'}</option>
+                    <option value="comfortable">{isFa ? 'راحت / متعادل' : 'Comfortable'}</option>
+                    <option value="spacious">{isFa ? 'باز / جادار' : 'Spacious'}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.languageLabel}</label>
+                  <select
+                    data-testid="pref-language-select"
+                    value={store.preferences.language}
+                    onChange={(e) => {
+                      const nextLang = e.target.value as 'en' | 'fa';
+                      updatePreferences({
+                        language: nextLang,
+                        digitStyle: nextLang === 'fa' ? 'persian' : 'latin',
+                      });
+                    }}
+                    className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
+                  >
+                    <option value="en">{t.languageEn}</option>
+                    <option value="fa">{t.languageFa}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.primaryCalLabel}</label>
+                  <select
+                    value={store.preferences.primaryCalendar}
+                    onChange={(e) => updatePreferences({ primaryCalendar: e.target.value as 'gregorian' | 'solar_hijri' })}
+                    className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
+                  >
+                    <option value="gregorian">{t.calGregorian}</option>
+                    <option value="solar_hijri">{t.calSolarHijri}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.digitStyleLabel}</label>
+                  <select
+                    value={store.preferences.digitStyle}
+                    onChange={(e) => updatePreferences({ digitStyle: e.target.value as 'latin' | 'persian' })}
+                    className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
+                  >
+                    <option value="latin">{t.digitsLatin}</option>
+                    <option value="persian">{t.digitsPersian}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.firstDayLabel}</label>
+                  <select
+                    value={store.preferences.firstDayOfWeek}
+                    onChange={(e) => updatePreferences({ firstDayOfWeek: e.target.value as 'monday' | 'saturday' })}
+                    className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
+                  >
+                    <option value="monday">{t.weekMonday}</option>
+                    <option value="saturday">{t.weekSaturday}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">{t.workspaceNameLabel}</label>
+                  <input
+                    type="text"
+                    value={store.preferences.displayName}
+                    onChange={(e) => updatePreferences({ displayName: e.target.value })}
+                    className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 pt-1">
+                <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="pref-brand-character"
+                    checked={store.preferences.showBrandCharacter ?? true}
+                    onChange={(e) => updatePreferences({ showBrandCharacter: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--dl-primary)]"
+                  />
+                  <span>{t.showBrandCharacterLabel}</span>
+                </label>
+
+                <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="pref-interface-animations"
+                    checked={store.preferences.interfaceAnimations ?? true}
+                    onChange={(e) => updatePreferences({ interfaceAnimations: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--dl-primary)]"
+                  />
+                  <span>{t.interfaceAnimationsLabel}</span>
+                </label>
+
+                <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="pref-reduce-motion"
+                    checked={store.preferences.reduceDecorativeMotion ?? false}
+                    onChange={(e) => updatePreferences({ reduceDecorativeMotion: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--dl-primary)]"
+                  />
+                  <span>{isFa ? 'کاهش انیمیشن‌های تزئینی' : 'Reduce decorative motion'}</span>
+                </label>
+
+                <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={store.preferences.showDualDates}
+                    onChange={(e) => updatePreferences({ showDualDates: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--dl-primary)]"
+                  />
+                  <span>{t.showDualDatesLabel}</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Mobile Swipe Gestures */}
+            <div className="pt-4 border-t border-[var(--dl-border-soft)] grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+              <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer min-h-[42px]">
                 <input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={12}
-                  value={pinDraft}
-                  onChange={(e) => setPinDraft(e.target.value)}
-                  placeholder={isFa ? 'حداقل ۴ رقم پین' : '4+ digit PIN'}
-                  className="flex-1 min-w-[140px] rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] px-3 py-1.5 text-xs text-[var(--dl-ink)] tabular-nums min-h-[38px]"
+                  type="checkbox"
+                  checked={store.preferences.swipeActionsEnabled ?? true}
+                  onChange={(e) => updatePreferences({ swipeActionsEnabled: e.target.checked })}
+                  className="h-4 w-4 accent-[var(--dl-primary)]"
                 />
+                <span>{isFa ? 'فعال‌سازی کشیدن (Swipe) در موبایل' : 'Enable mobile swipe gestures'}</span>
+              </label>
+
+              <div>
+                <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                  {isFa ? 'عملکرد کشیدن به راست' : 'Swipe right action'}
+                </label>
+                <select
+                  value={store.preferences.swipeRightAction ?? 'complete'}
+                  disabled={store.preferences.swipeActionsEnabled === false}
+                  onChange={(e) => updatePreferences({ swipeRightAction: e.target.value as SwipeAction })}
+                  className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs min-h-[42px] disabled:opacity-50"
+                >
+                  <option value="complete">{isFa ? 'تکمیل کار' : 'Complete'}</option>
+                  <option value="tomorrow">{isFa ? 'انتقال به فردا' : 'Move to Tomorrow'}</option>
+                  <option value="archive">{isFa ? 'بایگانی' : 'Archive'}</option>
+                  <option value="none">{isFa ? 'غیرفعال' : 'None'}</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                  {isFa ? 'عملکرد کشیدن به چپ' : 'Swipe left action'}
+                </label>
+                <select
+                  value={store.preferences.swipeLeftAction ?? 'actions'}
+                  disabled={store.preferences.swipeActionsEnabled === false}
+                  onChange={(e) => updatePreferences({ swipeLeftAction: e.target.value as SwipeAction })}
+                  className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-xs min-h-[42px] disabled:opacity-50"
+                >
+                  <option value="actions">{isFa ? 'نمایش دکمه‌های ویرایش، حذف و بیشتر (پیش‌فرض)' : 'Reveal Edit, Delete & More (Default)'}</option>
+                  <option value="tomorrow">{isFa ? 'نمایش دکمه‌ها (+ انتقال به فردا)' : 'Reveal Actions (+ Move to Tomorrow)'}</option>
+                  <option value="complete">{isFa ? 'تکمیل سریع' : 'Quick Complete'}</option>
+                  <option value="archive">{isFa ? 'بایگانی سریع' : 'Quick Archive'}</option>
+                  <option value="none">{isFa ? 'غیرفعال' : 'None'}</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Personalize Dayline & PIN App Lock */}
+            <div className="pt-4 border-t border-[var(--dl-border-soft)] grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold text-[var(--dl-ink)]">
+                    {isFa ? 'شخصی‌سازی و راهنمای شروع' : 'Personalize Dayline'}
+                  </div>
+                  <p className="text-[11px] text-[var(--dl-ink-muted)] mt-0.5">
+                    {isFa
+                      ? 'ویزارد اختیاری برای تنظیم ساعت کار، تم و تمرکز اولیه.'
+                      : 'Re-open the optional setup wizard for focus goals, hours & theme.'}
+                  </p>
+                </div>
                 <button
                   type="button"
-                  onClick={async () => {
-                    if (pinDraft.trim().length < 4) {
-                      setPinStatus(isFa ? 'پین باید حداقل ۴ رقم باشد.' : 'PIN must be at least 4 digits.');
-                      return;
-                    }
-                    await setAppLockPin(pinDraft.trim());
-                    setPinDraft('');
-                    setPinStatus(isFa ? 'پین قفل برنامه ذخیره شد.' : 'App lock PIN saved.');
-                  }}
-                  className="rounded-xl bg-[var(--dl-primary)] px-3.5 py-1.5 text-xs font-semibold text-white min-h-[38px]"
+                  data-testid="launch-onboarding-btn"
+                  onClick={() => setOnboardingOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
                 >
-                  {store.preferences.appLockEnabled ? (isFa ? 'تغییر پین' : 'Update PIN') : isFa ? 'فعال‌سازی قفل' : 'Enable PIN'}
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{isFa ? 'شروع راهنما' : 'Launch Wizard'}</span>
                 </button>
-                {store.preferences.appLockEnabled && (
+              </div>
+
+              <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-[var(--dl-ink)] flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-[var(--dl-primary)]" />
+                    <span>{isFa ? 'قفل برنامه با پین (PIN)' : 'Session App Lock (PIN)'}</span>
+                  </div>
+                  <span className="text-[11px] font-medium text-[var(--dl-ink-muted)]">
+                    {store.preferences.appLockEnabled
+                      ? isFa
+                        ? 'فعال'
+                        : 'Enabled'
+                      : isFa
+                        ? 'غیرفعال'
+                        : 'Off'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[var(--dl-ink-muted)] leading-relaxed">
+                  {isFa
+                    ? 'قفل پین در مرورگر، دسترسی محلی این نشست را محافظت می‌کند (برای Face ID بومی به اپلیکیشن سیستم‌عامل نیاز است).'
+                    : 'Browser PIN locks your local web session in this browser. Native OS biometrics (Face ID / Touch ID) are not directly available in a standard web PWA.'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={12}
+                    value={pinDraft}
+                    onChange={(e) => setPinDraft(e.target.value)}
+                    placeholder={isFa ? 'حداقل ۴ رقم پین' : '4+ digit PIN'}
+                    className="flex-1 min-w-[140px] rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] px-3 py-1.5 text-xs text-[var(--dl-ink)] tabular-nums min-h-[38px]"
+                  />
                   <button
                     type="button"
                     onClick={async () => {
-                      await setAppLockPin(null);
-                      setPinStatus(isFa ? 'قفل پین غیرفعال شد.' : 'App lock disabled.');
+                      if (pinDraft.trim().length < 4) {
+                        setPinStatus(isFa ? 'پین باید حداقل ۴ رقم باشد.' : 'PIN must be at least 4 digits.');
+                        return;
+                      }
+                      await setAppLockPin(pinDraft.trim());
+                      setPinDraft('');
+                      setPinStatus(isFa ? 'پین قفل برنامه ذخیره شد.' : 'App lock PIN saved.');
                     }}
-                    className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] px-3 py-1.5 text-xs font-medium text-[var(--dl-danger)] min-h-[38px]"
+                    className="rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] px-3.5 py-1.5 text-xs font-semibold min-h-[38px]"
                   >
-                    {isFa ? 'حذف قفل' : 'Disable'}
+                    {store.preferences.appLockEnabled ? (isFa ? 'تغییر پین' : 'Update PIN') : isFa ? 'فعال‌سازی قفل' : 'Enable PIN'}
                   </button>
-                )}
+                  {store.preferences.appLockEnabled && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await setAppLockPin(null);
+                        setPinStatus(isFa ? 'قفل پین غیرفعال شد.' : 'App lock disabled.');
+                      }}
+                      className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] px-3 py-1.5 text-xs font-medium text-[var(--dl-danger)] min-h-[38px]"
+                    >
+                      {isFa ? 'حذف قفل' : 'Disable'}
+                    </button>
+                  )}
+                </div>
+                {pinStatus && <p className="text-[11px] font-medium text-[var(--dl-primary-text)]">{pinStatus}</p>}
               </div>
-              {pinStatus && <p className="text-[11px] font-medium text-[var(--dl-primary-text)]">{pinStatus}</p>}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 3. DASHBOARD LAYOUT */}
       {settingsSection === 'dashboard' && (
@@ -1406,7 +1910,7 @@ export const SettingsView: React.FC = () => {
             <button
               type="button"
               onClick={() => openPlannerSection('reviews')}
-              className="rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white"
+              className="rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
             >
               {isFa ? 'باز کردن بخش مرورها' : 'Open Reviews'}
             </button>
@@ -1447,7 +1951,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void syncNow(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold hover:bg-[var(--dl-primary-hover)] min-h-[40px]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-4 py-2 text-xs font-semibold hover:bg-[var(--dl-accent-hover)] min-h-[40px]"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>{t.syncNowBtn}</span>
@@ -1512,7 +2016,7 @@ export const SettingsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => resolveConflict(c.id, 'local')}
-                          className="rounded-lg bg-[var(--dl-primary)] text-white px-3 py-1.5 text-xs font-medium"
+                          className="rounded-lg bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-3 py-1.5 text-xs font-medium"
                         >
                           {t.keepLocal}
                         </button>
@@ -1576,7 +2080,7 @@ export const SettingsView: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('calendar')}
-              className="rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold hover:bg-[var(--dl-primary-hover)]"
+              className="rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-4 py-2 text-xs font-semibold hover:bg-[var(--dl-accent-hover)]"
             >
               {isFa ? 'باز کردن تقویم' : 'Open Calendar'}
             </button>
@@ -1637,7 +2141,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={handleDownloadBackup}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] px-4 py-2 text-xs font-semibold"
               >
                 <Download className="w-4 h-4" />
                 <span>{t.downloadBackupBtn}</span>
@@ -1737,7 +2241,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setV30Preview(previewV30Migration(v30Json))}
-                className="rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold"
+                className="rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] px-4 py-2 text-xs font-semibold"
               >
                 {t.previewMigrationBtn}
               </button>

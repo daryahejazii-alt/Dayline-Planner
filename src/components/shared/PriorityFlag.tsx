@@ -23,7 +23,7 @@ export const PRIORITY_FLAG_STYLES: Record<
   },
   blue: {
     color: '#426FA5',
-    bgSoft: 'bg-[#E4EDF7] text-[#193B60] dark:bg-[#1C2D43] dark:text-[#91B6DC]',
+    bgSoft: 'bg-[#E4EDF7] text-[#193B60] dark:bg-[#2D3642] dark:text-[#98C5F4]',
     labelEn: 'Low priority',
     labelFa: 'اولویت کم (آبی)',
     defaultPriority: 'low',

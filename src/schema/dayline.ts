@@ -607,8 +607,43 @@ export type MoneyEntry = z.infer<typeof MoneyEntrySchema>;
 export const ThemeModeSchema = z.enum(['system', 'light', 'dark']).default('system');
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;
 
-export const DensityModeSchema = z.enum(['compact', 'comfortable']).default('compact');
+export const DensityModeSchema = z.enum(['compact', 'comfortable', 'spacious']).default('compact');
 export type DensityMode = z.infer<typeof DensityModeSchema>;
+
+export const SavedThemeSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1),
+  lightPrimary: z.string(),
+  lightAccent: z.string(),
+  darkPrimary: z.string(),
+  darkAccent: z.string(),
+});
+export type SavedTheme = z.infer<typeof SavedThemeSchema>;
+
+export const MoreModuleConfigSchema = z.object({
+  id: z.string(),
+  visible: z.boolean().default(true),
+  order: z.number().int(),
+});
+export type MoreModuleConfig = z.infer<typeof MoreModuleConfigSchema>;
+
+export const DEFAULT_MORE_MODULES: MoreModuleConfig[] = [
+  { id: 'inbox', visible: true, order: 0 },
+  { id: 'focus', visible: true, order: 1 },
+  { id: 'finance', visible: true, order: 2 },
+  { id: 'health', visible: true, order: 3 },
+  { id: 'classes', visible: true, order: 4 },
+  { id: 'analytics', visible: true, order: 5 },
+  { id: 'seasons', visible: true, order: 6 },
+  { id: 'notes', visible: true, order: 7 },
+  { id: 'templates', visible: true, order: 8 },
+  { id: 'projects', visible: true, order: 9 },
+  { id: 'habits', visible: true, order: 10 },
+  { id: 'lists', visible: true, order: 11 },
+  { id: 'reviews', visible: true, order: 12 },
+  { id: 'timeline', visible: true, order: 13 },
+  { id: 'wontdo', visible: true, order: 14 },
+];
 
 export const SwipeActionSchema = z.enum(['actions', 'complete', 'tomorrow', 'archive', 'none']);
 export type SwipeAction = z.infer<typeof SwipeActionSchema>;
@@ -654,7 +689,7 @@ export const ViewPreferencesSchema = z.object({
   analyticsPreset: z.enum(['today', 'this_week', 'last_week', 'this_month', 'last_month', 'this_year', 'custom']).default('this_month'),
   analyticsCustomStart: z.string().nullable().default(null),
   analyticsCustomEnd: z.string().nullable().default(null),
-  completedVisibility: CompletedVisibilitySchema.default('show_all'),
+  completedVisibility: CompletedVisibilitySchema.default('collapse_completed'),
   todaySortMode: TaskSortModeSchema.default('priority'),
   inboxSortMode: TaskSortModeSchema.default('priority'),
   projectSortMode: TaskSortModeSchema.default('priority'),
@@ -734,14 +769,15 @@ export const DashboardModuleConfigSchema = z.object({
 export type DashboardModuleConfig = z.infer<typeof DashboardModuleConfigSchema>;
 
 export const DEFAULT_DASHBOARD_MODULES: DashboardModuleConfig[] = [
-  { id: 'overview', visible: true, order: 0, collapsed: false },
-  { id: 'priorities', visible: true, order: 1, collapsed: false },
-  { id: 'deadlines', visible: true, order: 2, collapsed: false },
-  { id: 'hourly_preview', visible: true, order: 3, collapsed: false },
-  { id: 'tasks', visible: true, order: 4, collapsed: false },
+  { id: 'up_next', visible: true, order: 0, collapsed: false },
+  { id: 'overview', visible: true, order: 1, collapsed: false },
+  { id: 'tasks', visible: true, order: 2, collapsed: false },
+  { id: 'deadlines', visible: true, order: 3, collapsed: false },
+  { id: 'hourly_preview', visible: true, order: 4, collapsed: false },
   { id: 'habits', visible: true, order: 5, collapsed: false },
   { id: 'classes', visible: true, order: 6, collapsed: false },
   { id: 'health_meds', visible: true, order: 7, collapsed: false },
+  { id: 'money', visible: true, order: 8, collapsed: false },
 ];
 
 export const UserPreferencesSchema = z.object({
@@ -755,6 +791,16 @@ export const UserPreferencesSchema = z.object({
   displayName: z.string().default('Dayline Personal'),
   themeMode: ThemeModeSchema.default('system'),
   accentColor: z.string().default('#193B60'),
+  primaryColor: z.string().default('#80B5EF'),
+  lightAccentColor: z.string().default('#193B60'),
+  darkPrimaryColor: z.string().default('#80B5EF'),
+  darkAccentColor: z.string().default('#FFFFFF'),
+  appearancePresetId: z.string().default('signature_blue'),
+  savedThemes: z.array(SavedThemeSchema).default([]),
+  showBrandCharacter: z.boolean().default(true),
+  interfaceAnimations: z.boolean().default(true),
+  favoriteModules: z.array(z.string()).default(['inbox', 'focus', 'finance']),
+  moreModules: z.array(MoreModuleConfigSchema).default(DEFAULT_MORE_MODULES),
   densityMode: DensityModeSchema.default('compact'),
   reduceDecorativeMotion: z.boolean().default(false),
   onboardingCompleted: z.boolean().default(true),
@@ -787,7 +833,7 @@ export const UserPreferencesSchema = z.object({
     analyticsPreset: 'this_month',
     analyticsCustomStart: null,
     analyticsCustomEnd: null,
-    completedVisibility: 'show_all',
+    completedVisibility: 'collapse_completed',
     todaySortMode: 'priority',
     inboxSortMode: 'priority',
     projectSortMode: 'priority',

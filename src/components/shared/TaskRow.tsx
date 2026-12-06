@@ -31,6 +31,7 @@ import { SwipeableActionRow, type SwipeMoreAction } from './SwipeableActionRow';
 
 interface TaskRowProps {
   task: Task;
+  variant?: 'card' | 'flat';
   showOrderControls?: boolean;
   compact?: boolean;
   selectionMode?: boolean;
@@ -46,6 +47,7 @@ interface TaskRowProps {
 
 export const TaskRow: React.FC<TaskRowProps> = ({
   task,
+  variant = 'card',
   showOrderControls = false,
   compact = false,
   selectionMode = false,
@@ -209,6 +211,14 @@ export const TaskRow: React.FC<TaskRowProps> = ({
 
   const swipeMoreActions: SwipeMoreAction[] = [
     {
+      id: 'pin_main_three',
+      label: task.isMainThree
+        ? (isFa ? 'حذف از اولویت‌های سنجاق‌شده' : 'Unpin Priority')
+        : (isFa ? 'سنجاق به اولویت‌های امروز' : 'Pin to Priorities'),
+      icon: <Star className="w-3.5 h-3.5" />,
+      onSelect: () => updateTask(task.id, { isMainThree: !task.isMainThree }),
+    },
+    {
       id: 'duplicate',
       label: isFa ? 'کپی (Duplicate)' : 'Duplicate',
       icon: <Copy className="w-3.5 h-3.5" />,
@@ -252,13 +262,18 @@ export const TaskRow: React.FC<TaskRowProps> = ({
     },
   ];
 
-  const surfaceStateClass = isDone
-    ? 'border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] opacity-80'
-    : isWontDo
-      ? 'border-[var(--dl-border-soft)] bg-[var(--dl-surface-muted)] opacity-75'
-      : overdue
-        ? 'border-[#E6BFB8] dark:border-[#63322B] bg-[#FFFDFC] dark:bg-[#1E151B]'
-        : 'border-[var(--dl-border)] bg-[var(--dl-surface)] hover:border-[var(--dl-primary)]';
+  const isFlat = variant === 'flat';
+  const surfaceStateClass = isFlat
+    ? isDone || isWontDo
+      ? 'border-b border-[var(--dl-border-soft)] bg-transparent opacity-65'
+      : 'border-b border-[var(--dl-border-soft)] bg-transparent hover:bg-[var(--dl-surface-subtle)]/75'
+    : isDone
+      ? 'border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] opacity-80'
+      : isWontDo
+        ? 'border border-[var(--dl-border-soft)] bg-[var(--dl-surface-muted)] opacity-75'
+        : overdue
+          ? 'border border-[#E6BFB8] dark:border-[#63322B] bg-[#FFFDFC] dark:bg-[#2E2225]'
+          : 'border border-[var(--dl-border)] bg-[var(--dl-surface)] hover:border-[var(--dl-brand)]';
 
   const leftSwipeEnabled = preferences.swipeActionsEnabled && !inlineEditing && preferences.swipeLeftAction !== 'none';
 
@@ -296,10 +311,16 @@ export const TaskRow: React.FC<TaskRowProps> = ({
             }
           : undefined
       }
-      className="group"
-      surfaceClassName={`border transition-colors ${isCompactDensity ? 'px-3 py-1.5' : 'px-3.5 py-2.5'} ${surfaceStateClass} ${
-        isDragTarget ? 'ring-2 ring-[var(--dl-secondary)] border-[var(--dl-secondary)]' : ''
-      }`}
+      className={isFlat ? 'group rounded-none' : 'group'}
+      surfaceClassName={
+        isFlat
+          ? `rounded-none transition-colors ${isCompactDensity ? 'px-1 py-2' : 'px-1 py-2.5'} ${surfaceStateClass} ${
+              isDragTarget ? 'ring-1 ring-[var(--dl-brand)] bg-[var(--dl-brand-tint)]/30' : ''
+            }`
+          : `transition-colors ${isCompactDensity ? 'px-3 py-1.5' : 'px-3.5 py-2.5'} ${surfaceStateClass} ${
+              isDragTarget ? 'ring-2 ring-[var(--dl-secondary)] border-[var(--dl-secondary)]' : ''
+            }`
+      }
     >
       <div
         className="flex items-start justify-between gap-2"
@@ -321,12 +342,14 @@ export const TaskRow: React.FC<TaskRowProps> = ({
           onDropRow?.(task.id);
         }}
       >
-        <div className="flex items-start gap-2 min-w-0 flex-1">
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">
           {draggableRow && (
             <span
               title={t.dragReorderAria(task.title)}
               aria-label={t.dragReorderAria(task.title)}
-              className="mt-1 hidden sm:inline-flex text-[var(--dl-ink-subtle)] hover:text-[var(--dl-ink)] cursor-grab active:cursor-grabbing shrink-0"
+              className={`mt-1 text-[var(--dl-ink-subtle)]/75 hover:text-[var(--dl-ink)] cursor-grab active:cursor-grabbing shrink-0 ${
+                isFlat ? 'inline-flex' : 'hidden sm:inline-flex'
+              }`}
             >
               <GripVertical className="w-3.5 h-3.5" />
             </span>
@@ -350,15 +373,17 @@ export const TaskRow: React.FC<TaskRowProps> = ({
               setTaskStatus(task.id, isDone ? 'pending' : 'done');
             }}
             aria-label={isDone ? t.returnPendingAria(task.title) : t.completeAria(task.title)}
-            className={`mt-0.5 flex h-6 w-6 min-w-[24px] shrink-0 items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dl-primary)] ${
+            className={`mt-0.5 flex shrink-0 items-center justify-center rounded-md border-[1.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dl-brand)] ${
+              isFlat ? 'h-5 w-5 min-w-[20px]' : 'h-6 w-6 min-w-[24px]'
+            } ${
               isDone
-                ? 'border-[var(--dl-success)] bg-[var(--dl-success)] text-white'
+                ? 'border-[var(--dl-brand)] bg-[var(--dl-brand)] text-white'
                 : isWontDo
                   ? 'border-[var(--dl-border)] bg-[var(--dl-surface-muted)] text-[var(--dl-ink-muted)]'
-                  : 'border-[var(--dl-ink-subtle)] bg-[var(--dl-surface)] hover:border-[var(--dl-primary)]'
+                  : 'border-[var(--dl-ink-subtle)]/80 bg-[var(--dl-surface)] hover:border-[var(--dl-brand)]'
             }`}
           >
-            {isDone ? <Check className="w-3.5 h-3.5" /> : isWontDo ? <Ban className="w-3.5 h-3.5" /> : null}
+            {isDone ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : isWontDo ? <Ban className="w-3.5 h-3.5" /> : null}
           </button>
 
           {/* Item body tap -> Universal Detail Sheet (or inline editor when active) */}
@@ -419,7 +444,7 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                     type="button"
                     onClick={saveInlineEdit}
                     aria-label={isFa ? 'ذخیره' : 'Save'}
-                    className="rounded-lg bg-[var(--dl-primary)] text-white px-2.5 py-1 text-xs font-semibold"
+                    className="rounded-lg bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-2.5 py-1 text-xs font-semibold"
                   >
                     {isFa ? 'ذخیره' : 'Save'}
                   </button>
@@ -460,22 +485,26 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                 </div>
 
                 {!compact && metaParts.length > 0 && (
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
-                    {metaParts.map((part, idx) => (
+                  <div
+                    className={`mt-0.5 flex items-center gap-x-1.5 text-[11px] text-[var(--dl-ink-muted)] tabular-nums ${
+                      isFlat ? 'truncate overflow-hidden whitespace-nowrap' : 'flex-wrap gap-y-0.5'
+                    }`}
+                  >
+                    {(isFlat ? metaParts.slice(0, 3) : metaParts).map((part, idx) => (
                       <React.Fragment key={`${part.text}-${idx}`}>
                         {idx > 0 && (
-                          <span aria-hidden="true" className="text-[var(--dl-border)]">
+                          <span aria-hidden="true" className="text-[var(--dl-border)] shrink-0">
                             ·
                           </span>
                         )}
                         <span
-                          className={
+                          className={`truncate ${
                             part.danger
                               ? 'font-medium text-[var(--dl-danger)]'
                               : part.primary
                                 ? 'font-medium text-[var(--dl-primary-text)]'
                                 : ''
-                          }
+                          }`}
                         >
                           {part.text}
                         </span>
@@ -485,7 +514,7 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                 )}
 
                 {subProgress.total > 0 && (
-                  <div className="mt-1 flex items-center gap-2">
+                  <div className={`${isFlat ? 'mt-0.5' : 'mt-1'} flex items-center gap-2`}>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -496,14 +525,14 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                       aria-expanded={subExpanded}
                       className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--dl-ink-muted)] hover:text-[var(--dl-primary-text)] tabular-nums"
                     >
-                      {subExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      {subExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                       <span>
                         {t.subtaskPrefix} {formatDigits(`${subProgress.done}/${subProgress.total}`, preferences.digitStyle)}
                       </span>
                     </button>
-                    <div className="flex-1 max-w-[130px] h-1.5 rounded-full bg-[var(--dl-surface-muted)] overflow-hidden">
+                    <div className="flex-1 max-w-[100px] h-1 rounded-full bg-[var(--dl-surface-muted)] overflow-hidden">
                       <div
-                        className="h-full bg-[var(--dl-primary)] transition-all duration-200"
+                        className="h-full bg-[var(--dl-brand)] transition-all duration-200"
                         style={{ width: `${Math.round((subProgress.done / subProgress.total) * 100)}%` }}
                       />
                     </div>
@@ -542,7 +571,11 @@ export const TaskRow: React.FC<TaskRowProps> = ({
             onClick={() => updateTask(task.id, { isMainThree: !task.isMainThree })}
             aria-label={task.isMainThree ? t.removeMainThreeAria(task.title) : t.addMainThreeAria(task.title)}
             aria-pressed={task.isMainThree}
-            className={`flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dl-primary)] ${
+            className={`${
+              isFlat
+                ? 'hidden group-hover:sm:flex group-focus-within:sm:flex'
+                : 'flex'
+            } h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dl-primary)] ${
               task.isMainThree
                 ? 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
                 : 'text-[var(--dl-ink-subtle)] hover:bg-[var(--dl-surface-muted)] hover:text-[var(--dl-ink)]'
@@ -551,7 +584,7 @@ export const TaskRow: React.FC<TaskRowProps> = ({
             <Star className={`w-4 h-4 ${task.isMainThree ? 'fill-current' : ''}`} />
           </button>
 
-          {showOrderControls && (
+          {showOrderControls && !isFlat && (
             <div className="hidden sm:flex items-center">
               <button
                 type="button"
@@ -579,16 +612,34 @@ export const TaskRow: React.FC<TaskRowProps> = ({
               onClick={() => setMenuOpen((v) => !v)}
               aria-label={isFa ? `اقدامات بیشتر برای ${task.title}` : `More actions for ${task.title}`}
               aria-expanded={menuOpen}
-              className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg text-[var(--dl-ink-subtle)] hover:bg-[var(--dl-surface-muted)] hover:text-[var(--dl-ink)]"
+              className={`flex items-center justify-center rounded-lg text-[var(--dl-ink-subtle)] hover:bg-[var(--dl-surface-muted)] hover:text-[var(--dl-ink)] ${
+                isFlat ? 'h-7 w-7 opacity-70 group-hover:opacity-100' : 'h-8 w-8 sm:h-9 sm:w-9'
+              }`}
             >
               <MoreHorizontal className="w-4 h-4" />
             </button>
 
             {menuOpen && (
               <div
-                className="absolute end-0 top-10 z-30 w-48 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-1.5 shadow-xl space-y-0.5 text-xs"
+                className="absolute end-0 top-9 z-30 w-52 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-1.5 shadow-xl space-y-0.5 text-xs"
                 role="menu"
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    updateTask(task.id, { isMainThree: !task.isMainThree });
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-start text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
+                >
+                  <Star className={`w-3.5 h-3.5 ${task.isMainThree ? 'fill-current text-[var(--dl-brand)]' : ''}`} />
+                  <span>
+                    {task.isMainThree
+                      ? (isFa ? 'حذف از اولویت‌های سنجاق‌شده' : 'Unpin Priority')
+                      : (isFa ? 'سنجاق به اولویت‌های امروز' : 'Pin to Priorities')}
+                  </span>
+                </button>
                 <button
                   type="button"
                   role="menuitem"

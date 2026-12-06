@@ -8,7 +8,7 @@ import {
   type OutboxMutation,
   type SyncConflict,
 } from '../schema/dayline';
-import { createInitialSeedStore } from '../data/seed';
+import { createEmptyWorkspaceStore, stripUntouchedSeedRecords } from '../data/seed';
 import { materializeRollingOccurrences } from '../core/recurrence';
 import { DEFAULT_BUDGET_CATEGORIES, getMonthBoundsIso } from '../core/planner';
 import { todayIso } from '../core/calendar';
@@ -53,8 +53,10 @@ async function getDb(): Promise<IDBPDatabase> {
   });
 }
 
-function normalizeLoadedStore(store: DaylineStore, today: string): { store: DaylineStore; changed: boolean } {
-  let changed = false;
+function normalizeLoadedStore(rawStore: DaylineStore, today: string): { store: DaylineStore; changed: boolean } {
+  const stripped = stripUntouchedSeedRecords(rawStore);
+  const store = stripped.store;
+  let changed = stripped.changed;
   if (!store.moneySettings.categories || store.moneySettings.categories.length === 0) {
     store.moneySettings.categories = DEFAULT_BUDGET_CATEGORIES.map((c) => ({ ...c }));
     changed = true;
@@ -63,6 +65,13 @@ function normalizeLoadedStore(store: DaylineStore, today: string): { store: Dayl
     const bounds = getMonthBoundsIso(today);
     store.moneySettings.budgetStart = store.moneySettings.budgetStart || bounds.start;
     store.moneySettings.budgetEnd = store.moneySettings.budgetEnd || bounds.end;
+    changed = true;
+  }
+  const existingMore = store.preferences.moreModules ?? [];
+  if (existingMore.some((m) => m.id === 'sync')) {
+    store.preferences.moreModules = existingMore
+      .filter((m) => m.id !== 'sync')
+      .map((m, idx) => ({ ...m, order: idx }));
     changed = true;
   }
   const existingModIds = new Set((store.preferences.plannerModules ?? []).map((m) => m.id));
@@ -185,55 +194,23 @@ export async function loadLocalStore(namespace = 'guest', seedOnMissing = true):
     }
   }
 
-  const seeded = createInitialSeedStore(deviceId);
-  if (!seedOnMissing) {
-    // Authenticated account initializing fresh empty store before snapshot merge
-    seeded.plans = [];
-    seeded.tasks = [];
-    seeded.subtasks = [];
-    seeded.lifeAreas = [];
-    seeded.projects = [];
-    seeded.tags = [];
-    seeded.habits = [];
-    seeded.habitLogs = [];
-    seeded.recurrenceSeries = [];
-    seeded.recurrenceExceptions = [];
-    seeded.templates = [];
-    seeded.focusSessions = [];
-    seeded.reflections = [];
-    seeded.seasons = [];
-    seeded.seasonGoals = [];
-    seeded.classes = [];
-    seeded.classExceptions = [];
-    seeded.medications = [];
-    seeded.medicationLogs = [];
-    seeded.exerciseLogs = [];
-    seeded.menstrualCycles = [];
-    seeded.reusableLists = [];
-    seeded.moneyEntries = [];
-    seeded.financialAccounts = [];
-    seeded.subscriptions = [];
-    seeded.savingsGoals = [];
-    seeded.activeFocusTimer = null;
-    seeded.aiDrafts = [];
-    seeded.outbox = [];
-    seeded.conflicts = [];
-  } else {
-    const normalized = normalizeLoadedStore(seeded, today);
+  const emptyStore = createEmptyWorkspaceStore(deviceId);
+  if (seedOnMissing) {
+    const normalized = normalizeLoadedStore(emptyStore, today);
     await saveLocalStore(normalized.store, namespace);
     return { status: 'ok', store: normalized.store, isFirstSeed: true };
   }
 
-  await saveLocalStore(seeded, namespace);
-  return { status: 'ok', store: seeded, isFirstSeed: true };
+  await saveLocalStore(emptyStore, namespace);
+  return { status: 'ok', store: emptyStore, isFirstSeed: true };
 }
 
 export async function resetQuarantinedStore(namespace = 'guest'): Promise<DaylineStore> {
   const deviceId = getOrCreateDeviceId();
   const db = await getDb();
   await db.delete(STORE_NAME, quarantineKey(namespace));
-  const seeded = createInitialSeedStore(deviceId);
-  const { store } = normalizeLoadedStore(seeded, todayIso());
+  const emptyStore = createEmptyWorkspaceStore(deviceId);
+  const { store } = normalizeLoadedStore(emptyStore, todayIso());
   await db.put(STORE_NAME, store, snapshotKey(namespace));
   return store;
 }

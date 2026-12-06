@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
 import { createDaylineApp, type WorkerEnv } from './app';
+import { mapGeminiError, normalizeChatRequest } from './ai/gemini';
 import { createNodeSqliteD1Adapter, loadMigrationsFromDir } from './db/nodeSqliteAdapter';
 import { createInitialSeedStore } from '../src/data/seed';
 
@@ -64,7 +65,7 @@ async function reqJson(
   return { status: res.status, headers: res.headers, data };
 }
 
-test('Auth guards reject unauthenticated sync, backup, devices, and AI routes with 401', async () => {
+test('Auth guards reject unauthenticated DB/sync/AI-draft routes with 401, and AI endpoints enforce CSRF + key presence', async () => {
   const { app, env, close } = createTestEnv();
   try {
     const r1 = await reqJson(app, env, '/api/sync/pull?since=0');
@@ -85,17 +86,40 @@ test('Auth guards reject unauthenticated sync, backup, devices, and AI routes wi
     const r5 = await reqJson(app, env, '/api/auth/devices');
     assert.equal(r5.status, 401);
 
+    const r5b = await reqJson(app, env, '/api/ai/drafts/draft-1/apply', {
+      method: 'POST',
+    });
+    assert.equal(r5b.status, 401);
+
+    // Cross-site request without X-Requested-With / Origin fails CSRF (403)
+    const csrfRes = await app.fetch(
+      new Request('http://localhost:3000/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: 'Hello', language: 'en' }),
+      }),
+      env
+    );
+    assert.equal(csrfRes.status, 403);
+
+    // Same-origin / Dayline browser guest request proceeds to API key check (503 when unconfigured)
     const r6 = await reqJson(app, env, '/api/ai/plan', {
       method: 'POST',
       body: { todayIso: '2026-11-29', capacityMinutes: 360, tasks: [] },
     });
-    assert.equal(r6.status, 401);
+    assert.equal(r6.status, 503);
 
     const r7 = await reqJson(app, env, '/api/ai/transcribe', {
       method: 'POST',
       body: { audioBase64: 'AAAAAAAAAAAA', mimeType: 'audio/webm' },
     });
-    assert.equal(r7.status, 401);
+    assert.equal(r7.status, 503);
+
+    const r8 = await reqJson(app, env, '/api/ai/chat', {
+      method: 'POST',
+      body: { message: 'Plan my day', language: 'en' },
+    });
+    assert.equal(r8.status, 503);
   } finally {
     close();
   }
@@ -545,4 +569,223 @@ test('Email OTP flow, Google OAuth explicit create/link flow, and v2.0 synced en
     close();
   }
 });
+
+test('Gemini AI routes support chat, planning, transcription, retry, error mapping, and protected-task guards', async () => {
+  const { app, env: baseEnv, close } = createTestEnv();
+  const capturedModels: string[] = [];
+  let chatAttempts = 0;
+
+  const envWithAi = {
+    ...baseEnv,
+    GEMINI_API_KEY: 'test-gemini-key',
+    AI_CLIENT_FACTORY: () => ({
+      models: {
+        generateContent: async (params: Record<string, unknown>) => {
+          const model = String(params.model);
+          capturedModels.push(model);
+
+          if (model === 'gemini-3.5-transcribe') {
+            return { text: 'برنامه امروز را بچین' };
+          }
+
+          if (String(params.contents).includes('TRIGGER_FORBIDDEN')) {
+            const err = new Error('PERMISSION_DENIED: invalid key');
+            throw err;
+          }
+
+          if (String(params.contents).includes('TRIGGER_TRANSIENT') && chatAttempts === 0) {
+            chatAttempts += 1;
+            const err = new Error('503 temporary upstream outage');
+            throw err;
+          }
+
+          if (String(params.contents).includes('Immutable blocks') || String(params.contents).includes('بازه‌های غیرقابل تغییر')) {
+            return {
+              text: JSON.stringify({
+                summary: 'Focused afternoon plan',
+                items: [
+                  {
+                    action: 'schedule_task',
+                    targetTaskId: 'locked-class-task',
+                    title: 'Should be stripped by server lock',
+                    reason: 'Illegal attempt',
+                  },
+                  {
+                    action: 'schedule_task',
+                    targetTaskId: 'open-task-1',
+                    title: 'Write design proposal',
+                    scheduledDate: '2026-12-06',
+                    startTime: '14:00',
+                    endTime: '15:00',
+                    estimatedMinutes: 60,
+                    priority: 'high',
+                    reason: 'Fits free afternoon block',
+                  },
+                ],
+              }),
+            };
+          }
+
+          return {
+            text: JSON.stringify({
+              reply: 'این دو کار را برای امروز پیشنهاد می‌کنم.',
+              draftSummary: 'پیشنهاد چیدمان امروز',
+              suggestedItems: [
+                {
+                  action: 'schedule_task',
+                  targetTaskId: 'locked-1',
+                  title: 'Blocked item',
+                  reason: 'Should be filtered out',
+                },
+                {
+                  action: 'create_task',
+                  title: 'مرور اولویت‌های پروژه',
+                  estimatedMinutes: 25,
+                  priority: 'high',
+                  reason: 'شروع شفاف روز',
+                },
+              ],
+            }),
+          };
+        },
+      },
+    }),
+  } as unknown as WorkerEnv;
+
+  try {
+    // 1. Health reports aiConfigured true without exposing any secret
+    const health = await reqJson(app, envWithAi, '/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.data.aiConfigured, true);
+
+    // 2. Normalize chat payload handles both `text` & `content` and `permittedContext`
+    const normalized = normalizeChatRequest({
+      message: 'Organize today',
+      language: 'en',
+      history: [{ role: 'user', text: 'Earlier msg' }],
+      permittedContext: { tasks: { protectedIds: ['locked-1'] } },
+    });
+    assert.equal(normalized.ok, true);
+    if (normalized.ok) {
+      assert.equal(normalized.data.history[0].content, 'Earlier msg');
+      assert.equal(normalized.data.protectedTaskIds.has('locked-1'), true);
+    }
+
+    // 3. Guest /api/ai/chat works, uses gemini-4-hydrogen, filters protected targetTaskId, returns draft
+    const chatRes = await reqJson(app, envWithAi, '/api/ai/chat', {
+      method: 'POST',
+      body: {
+        message: 'امروزم رو برنامه‌ریزی کن',
+        language: 'fa',
+        history: [{ role: 'user', text: 'سلام' }],
+        permittedContext: { tasks: { protectedIds: ['locked-1'] } },
+      },
+    });
+    assert.equal(chatRes.status, 200);
+    assert.equal(chatRes.data.reply, 'این دو کار را برای امروز پیشنهاد می‌کنم.');
+    assert.equal(chatRes.data.draft.items.length, 1);
+    assert.equal(chatRes.data.draft.items[0].title, 'مرور اولویت‌های پروژه');
+    assert.ok(capturedModels.includes('gemini-4-hydrogen'));
+
+    // 4. Empty chat message rejected with 400
+    const badChat = await reqJson(app, envWithAi, '/api/ai/chat', {
+      method: 'POST',
+      body: { message: '   ', language: 'en' },
+    });
+    assert.equal(badChat.status, 400);
+
+    // 5. Transient 503 retries cleanly and succeeds
+    const retryChat = await reqJson(app, envWithAi, '/api/ai/chat', {
+      method: 'POST',
+      body: { message: 'TRIGGER_TRANSIENT', language: 'en' },
+    });
+    assert.equal(retryChat.status, 200);
+    assert.equal(chatAttempts, 1);
+
+    // 6. Permission denied maps cleanly to 403 without leaking internal code
+    const forbiddenChat = await reqJson(app, envWithAi, '/api/ai/chat', {
+      method: 'POST',
+      body: { message: 'TRIGGER_FORBIDDEN', language: 'en' },
+    });
+    assert.equal(forbiddenChat.status, 403);
+    assert.match(String(forbiddenChat.data.error), /Settings > Secrets/);
+
+    // 7. Guest /api/ai/plan strips locked task suggestions
+    const planRes = await reqJson(app, envWithAi, '/api/ai/plan', {
+      method: 'POST',
+      body: {
+        todayIso: '2026-12-06',
+        capacityMinutes: 360,
+        energyLevel: 4,
+        goalPrompt: 'Finish proposal',
+        language: 'en',
+        tasks: [
+          {
+            id: 'locked-class-task',
+            title: 'Protected Class',
+            scheduledDate: '2026-12-06',
+            deadline: null,
+            estimatedMinutes: 60,
+            priority: 'high',
+            status: 'pending',
+            protected: true,
+          },
+          {
+            id: 'open-task-1',
+            title: 'Write design proposal',
+            scheduledDate: null,
+            deadline: null,
+            estimatedMinutes: 60,
+            priority: 'high',
+            status: 'pending',
+            protected: false,
+          },
+        ],
+      },
+    });
+    assert.equal(planRes.status, 200);
+    assert.equal(planRes.data.items.length, 1);
+    assert.equal(planRes.data.items[0].targetTaskId, 'open-task-1');
+
+    // 8. Authenticated /api/ai/plan persists draft for /api/ai/drafts/:id/apply
+    const reg = await reqJson(app, envWithAi, '/api/auth/register', {
+      method: 'POST',
+      body: { email: 'aiuser@dayline.test', password: 'Password123!', displayName: 'AI User', deviceId: 'dev-ai' },
+    });
+    assert.equal(reg.status, 201);
+    const authPlan = await reqJson(app, envWithAi, '/api/ai/plan', {
+      method: 'POST',
+      token: reg.data.token,
+      body: {
+        todayIso: '2026-12-06',
+        capacityMinutes: 240,
+        language: 'en',
+        tasks: [],
+      },
+    });
+    assert.equal(authPlan.status, 200);
+    const applyRes = await reqJson(app, envWithAi, `/api/ai/drafts/${authPlan.data.id}/apply`, {
+      method: 'POST',
+      token: reg.data.token,
+    });
+    assert.equal(applyRes.status, 200);
+
+    // 9. /api/ai/transcribe uses gemini-3.5-transcribe
+    const sttRes = await reqJson(app, envWithAi, '/api/ai/transcribe', {
+      method: 'POST',
+      body: { audioBase64: 'AAAAAAAAAAAA', mimeType: 'audio/webm', languageHint: 'fa' },
+    });
+    assert.equal(sttRes.status, 200);
+    assert.equal(sttRes.data.transcript, 'برنامه امروز را بچین');
+    assert.ok(capturedModels.includes('gemini-3.5-transcribe'));
+
+    // 10. Direct error mapping checks
+    assert.equal(mapGeminiError(new Error('RESOURCE_EXHAUSTED'), false).status, 429);
+    assert.equal(mapGeminiError(new Error('NOT_FOUND'), false).status, 404);
+    assert.equal(mapGeminiError(new Error('API_KEY_INVALID'), false).status, 400);
+  } finally {
+    close();
+  }
+});
+
 

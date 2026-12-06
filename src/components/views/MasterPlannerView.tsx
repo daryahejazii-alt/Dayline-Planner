@@ -249,7 +249,7 @@ export const MasterPlannerView: React.FC = () => {
                 aria-label={isFa ? `تمرکز روی ${node.plan.title}` : `Focus ${node.plan.title}`}
                 className={`rounded-lg p-1.5 text-xs ${
                   focusedPlanId === node.plan.id
-                    ? 'bg-[var(--dl-primary)] text-white'
+                    ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]'
                     : 'text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)]'
                 }`}
               >
@@ -357,7 +357,7 @@ export const MasterPlannerView: React.FC = () => {
               />
               <button
                 type="submit"
-                className="rounded-lg bg-[var(--dl-primary)] text-white px-3 py-1.5 text-xs font-semibold"
+                className="rounded-lg bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-3 py-1.5 text-xs font-semibold"
               >
                 {isFa ? 'ثبت' : 'Add'}
               </button>
@@ -536,7 +536,7 @@ export const MasterPlannerView: React.FC = () => {
 
           <button
             type="submit"
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)] whitespace-nowrap min-h-[40px]"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] whitespace-nowrap min-h-[40px]"
           >
             <Plus className="w-4 h-4" />
             <span>{t.addGoalBtn}</span>
@@ -561,7 +561,7 @@ export const MasterPlannerView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openQuickAddWithDefaults({ defaultType: 'goal', scheduledDate: today })}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)]"
               >
                 <Plus className="w-4 h-4" />
                 <span>{isFa ? 'ساخت اولین برنامه' : 'Create First Plan'}</span>

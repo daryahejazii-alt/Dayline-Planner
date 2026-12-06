@@ -17,7 +17,7 @@ import {
 import { DaylineProvider, useDayline, type NavTab } from './state/DaylineContext';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { formatDigits, todayIso } from './core/calendar';
-import { buildAccentPalette } from './core/planner';
+import { buildDaylineThemeTokens } from './core/planner';
 import { buildNotificationCenterItems } from './core/assistantEngine';
 import { getTranslations } from './i18n/translations';
 import type { AppLanguage } from './schema/dayline';
@@ -80,7 +80,11 @@ const DaylineShell: React.FC = () => {
   const t = getTranslations(lang);
 
   const themeMode = store?.preferences.themeMode ?? 'system';
-  const accentColor = store?.preferences.accentColor ?? '#193B60';
+  const lightPrimary = store?.preferences.primaryColor ?? '#80B5EF';
+  const lightAccent = store?.preferences.lightAccentColor ?? store?.preferences.accentColor ?? '#193B60';
+  const darkPrimary = store?.preferences.darkPrimaryColor ?? '#80B5EF';
+  const darkAccent = store?.preferences.darkAccentColor ?? '#FFFFFF';
+  const interfaceAnimations = store?.preferences.interfaceAnimations ?? true;
 
   const [textInputFocused, setTextInputFocused] = useState(false);
   const [pinUnlocked, setPinUnlocked] = useState(false);
@@ -101,20 +105,47 @@ const DaylineShell: React.FC = () => {
       document.documentElement.classList.toggle('dark', isDark);
       document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
 
-      const palette = buildAccentPalette(accentColor, isDark);
+      const tokens = buildDaylineThemeTokens(
+        {
+          lightPrimary,
+          lightAccent,
+          darkPrimary,
+          darkAccent,
+        },
+        isDark
+      );
       const rootStyle = document.documentElement.style;
-      rootStyle.setProperty('--dl-primary', palette.primary);
-      rootStyle.setProperty('--dl-primary-hover', palette.primaryHover);
-      rootStyle.setProperty('--dl-primary-soft', palette.primarySoft);
-      rootStyle.setProperty('--dl-primary-soft-ink', palette.primarySoftInk);
-      rootStyle.setProperty('--dl-primary-text', palette.primaryText);
-      rootStyle.setProperty('--dl-secondary', palette.secondary);
-      rootStyle.setProperty('--dl-soft-blue', palette.softBlue);
+      rootStyle.setProperty('--dl-bg', tokens.bg);
+      rootStyle.setProperty('--dl-surface', tokens.surface);
+      rootStyle.setProperty('--dl-surface-elevated', tokens.surfaceElevated);
+      rootStyle.setProperty('--dl-surface-muted', tokens.surfaceMuted);
+      rootStyle.setProperty('--dl-surface-subtle', tokens.surfaceSubtle);
+      rootStyle.setProperty('--dl-border', tokens.border);
+      rootStyle.setProperty('--dl-border-soft', tokens.borderSoft);
+      rootStyle.setProperty('--dl-border-input', tokens.borderInput);
+      rootStyle.setProperty('--dl-ink', tokens.ink);
+      rootStyle.setProperty('--dl-ink-muted', tokens.inkMuted);
+      rootStyle.setProperty('--dl-ink-subtle', tokens.inkSubtle);
+      rootStyle.setProperty('--dl-brand', tokens.brandPrimary);
+      rootStyle.setProperty('--dl-brand-tint', tokens.brandPrimaryTint);
+      rootStyle.setProperty('--dl-accent', tokens.accent);
+      rootStyle.setProperty('--dl-accent-hover', tokens.accentHover);
+      rootStyle.setProperty('--dl-accent-ink', tokens.accentInk);
+      rootStyle.setProperty('--dl-primary', tokens.primary);
+      rootStyle.setProperty('--dl-primary-hover', tokens.primaryHover);
+      rootStyle.setProperty('--dl-primary-soft', tokens.primarySoft);
+      rootStyle.setProperty('--dl-primary-soft-ink', tokens.primarySoftInk);
+      rootStyle.setProperty('--dl-primary-text', tokens.primaryText);
+      rootStyle.setProperty('--dl-secondary', tokens.secondary);
+      rootStyle.setProperty('--dl-soft-blue', tokens.softBlue);
+      rootStyle.setProperty('--dl-upnext-top', tokens.upNextTop);
+      rootStyle.setProperty('--dl-upnext-bottom', tokens.upNextBottom);
+      rootStyle.setProperty('--dl-upnext-wave', tokens.upNextWave);
     };
     applyThemeAndAccent();
     mq.addEventListener('change', applyThemeAndAccent);
     return () => mq.removeEventListener('change', applyThemeAndAccent);
-  }, [themeMode, accentColor]);
+  }, [themeMode, lightPrimary, lightAccent, darkPrimary, darkAccent]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -212,7 +243,7 @@ const DaylineShell: React.FC = () => {
             <button
               type="button"
               onClick={handleDownloadQuarantine}
-              className="rounded-lg bg-[var(--dl-primary)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)]"
+              className="rounded-lg bg-[var(--dl-accent)] px-4 py-2 text-xs font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
             >
               {opsT.recoveryExportBtn}
             </button>
@@ -285,7 +316,7 @@ const DaylineShell: React.FC = () => {
           {pinError && <p className="text-xs text-[var(--dl-danger)]">{pinError}</p>}
           <button
             type="submit"
-            className="w-full rounded-xl bg-[var(--dl-primary)] py-2.5 text-sm font-semibold text-white hover:bg-[var(--dl-primary-hover)]"
+            className="w-full rounded-xl bg-[var(--dl-accent)] py-2.5 text-sm font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
           >
             {isFa ? 'باز کردن قفل' : 'Unlock'}
           </button>
@@ -350,10 +381,26 @@ const DaylineShell: React.FC = () => {
     setActiveTab(item.targetTab);
   };
 
+  const mobileHeaderTitle =
+    activeTab === 'today'
+      ? t.nav.today
+      : activeTab === 'calendar'
+        ? t.nav.calendar
+        : activeTab === 'plan'
+          ? t.nav.plan
+          : activeTab === 'assistant'
+            ? t.nav.assistant
+            : activeTab === 'timeline'
+              ? t.nav.timeline
+              : activeTab === 'settings'
+                ? t.nav.settings
+                : t.nav.more;
+
   return (
     <div
       data-density={store.preferences.densityMode ?? 'compact'}
       data-reduce-motion={String(Boolean(store.preferences.reduceDecorativeMotion))}
+      data-interface-animations={String(Boolean(interfaceAnimations))}
       className="min-h-screen bg-[var(--dl-bg)] text-[var(--dl-ink)] dark:tracking-[0.005em] flex flex-col md:flex-row transition-colors duration-150"
     >
       {/* Desktop Sidebar */}
@@ -375,9 +422,7 @@ const DaylineShell: React.FC = () => {
             >
               <Bell className="w-4 h-4" />
               {unreadCount > 0 && (
-                <span className="absolute top-1 end-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--dl-danger)] px-1 text-[10px] font-bold text-white tabular-nums">
-                  {formatDigits(unreadCount, digits)}
-                </span>
+                <span className="absolute top-1.5 end-1.5 flex h-2 w-2 rounded-full bg-[var(--dl-brand)] ring-2 ring-[var(--dl-surface)]" />
               )}
             </button>
           </div>
@@ -385,7 +430,7 @@ const DaylineShell: React.FC = () => {
           <button
             type="button"
             onClick={() => setQuickAddOpen(true)}
-            className="w-full flex items-center justify-center gap-2 rounded-xl bg-[var(--dl-primary)] px-4 py-2.5 text-sm font-medium text-white hover:bg-[var(--dl-primary-hover)] transition-colors min-h-[44px]"
+            className="w-full flex items-center justify-center gap-2 rounded-xl bg-[var(--dl-accent)] px-4 py-2.5 text-sm font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] transition-colors min-h-[44px]"
           >
             <Plus className="w-4 h-4" />
             <span>{t.shell.quickAdd}</span>
@@ -455,36 +500,46 @@ const DaylineShell: React.FC = () => {
         </div>
       </aside>
 
-      {/* Mobile Compact Header (<= 48px, DaylineMark + Notification Bell + Search) */}
-      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between border-b border-[var(--dl-border)] bg-[var(--dl-surface)]/95 backdrop-blur-sm px-4 h-12 pt-safe print:hidden">
-        <div className="flex items-center gap-2 min-w-0">
-          <DaylineMark size={26} className="shrink-0" />
-          <span className="font-editorial text-sm font-bold text-[var(--dl-ink)] whitespace-nowrap truncate">
-            {t.brandName}
-          </span>
+      {/* Mobile Compact Header: Editorial title (Today.) + Search & Bell */}
+      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between bg-[var(--dl-bg)]/95 backdrop-blur-sm px-4 h-12 pt-safe print:hidden">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {activeTab === 'today' ? (
+            <span className="font-editorial text-[26px] leading-none font-bold tracking-tight text-[var(--dl-ink)]">
+              {t.nav.today}
+              <span style={{ color: 'var(--dl-brand)' }}>.</span>
+            </span>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0">
+              <DaylineMark size={24} className="shrink-0" />
+              <span className="font-editorial text-lg font-bold text-[var(--dl-ink)] whitespace-nowrap truncate">
+                {mobileHeaderTitle}
+              </span>
+            </div>
+          )}
         </div>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSearchOpen(true)}
+            aria-label={t.shell.searchAria}
+            className="flex h-11 w-11 items-center justify-center rounded-xl text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
+          >
+            <Search className="w-5 h-5" />
+          </button>
           <button
             type="button"
             onClick={() => setNotificationsOpen(!notificationsOpen)}
             aria-label={t.shell.notificationsAria}
             data-testid="mobile-notifications-btn"
-            className="relative flex h-10 w-10 items-center justify-center rounded-lg text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)]"
+            className="relative flex h-11 w-11 items-center justify-center rounded-xl text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
           >
-            <Bell className="w-4 h-4" />
+            <Bell className="w-5 h-5" />
             {unreadCount > 0 && (
-              <span className="absolute top-1.5 end-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--dl-danger)] px-1 text-[9px] font-bold text-white tabular-nums">
-                {formatDigits(unreadCount, digits)}
-              </span>
+              <span
+                aria-label={`${formatDigits(unreadCount, digits)} ${t.shell.notifications}`}
+                className="absolute top-2.5 end-2.5 h-2.5 w-2.5 rounded-full bg-[var(--dl-brand)] ring-2 ring-[var(--dl-bg)]"
+              />
             )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSearchOpen(true)}
-            aria-label={t.shell.searchAria}
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)]"
-          >
-            <Search className="w-4 h-4" />
           </button>
         </div>
       </header>
@@ -554,7 +609,7 @@ const DaylineShell: React.FC = () => {
       )}
 
       {/* Main Content Area */}
-      <main className="flex-1 min-w-0 px-3.5 py-4 md:ps-8 md:pe-22 md:py-6 pb-28 md:pb-12">
+      <main className="flex-1 min-w-0 px-4 py-2 md:ps-8 md:pe-20 md:py-6 pb-32 md:pb-12">
         <div className="mx-auto max-w-6xl">
           {activeTab === 'today' && <TodayView />}
           {activeTab === 'timeline' && <TimelineView />}
@@ -573,16 +628,16 @@ const DaylineShell: React.FC = () => {
           onClick={() => setQuickAddOpen(true)}
           aria-label={t.nav.quickAddFabAria}
           data-testid="standalone-fab-add"
-          className="fixed bottom-[4.25rem] end-3 md:bottom-5 md:end-5 z-30 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--dl-primary)] text-white shadow-xl ring-4 ring-[var(--dl-surface)]/80 hover:bg-[var(--dl-primary-hover)] active:scale-95 transition-transform print:hidden"
+          className="fixed bottom-[4.75rem] end-4 md:bottom-6 md:end-6 z-30 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] shadow-lg ring-4 ring-[var(--dl-bg)]/85 hover:bg-[var(--dl-accent-hover)] active:scale-95 transition-transform print:hidden"
         >
-          <Plus className="w-6 h-6" />
+          <Plus className="w-6 h-6 stroke-[2.25]" />
         </button>
       )}
 
       {/* Mobile Bottom Navigation Bar: Clean 5-slot navigation (Today, Calendar, Planner, Assistant, More) */}
       <nav
         aria-label={t.nav.mobileAria}
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 grid grid-cols-5 items-center border-t border-[var(--dl-border)] bg-[var(--dl-surface)]/95 backdrop-blur-md h-14 pb-safe print:hidden"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 grid grid-cols-5 items-center border-t border-[var(--dl-border)] bg-[var(--dl-surface)]/95 backdrop-blur-md h-16 pb-safe px-1.5 print:hidden"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -593,12 +648,18 @@ const DaylineShell: React.FC = () => {
               type="button"
               onClick={() => setActiveTab(item.id)}
               aria-current={active ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium h-full transition-colors ${
-                active ? 'text-[var(--dl-primary-text)] font-semibold' : 'text-[var(--dl-ink-muted)]'
-              }`}
+              className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium h-full transition-colors"
             >
-              <Icon className="w-4 h-4" />
-              <span className="whitespace-nowrap">{item.label}</span>
+              <span
+                className={`flex flex-col items-center justify-center rounded-2xl px-3.5 py-1 ${
+                  active
+                    ? 'bg-[var(--dl-brand-tint)] text-[var(--dl-primary-text)] dark:text-[var(--dl-brand)] font-semibold'
+                    : 'text-[var(--dl-ink-muted)]'
+                }`}
+              >
+                <Icon className="w-[18px] h-[18px]" />
+                <span className="mt-0.5 whitespace-nowrap leading-none">{item.label}</span>
+              </span>
             </button>
           );
         })}
@@ -608,14 +669,14 @@ const DaylineShell: React.FC = () => {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-xl bg-[#193B60] dark:bg-[#1C2D43] border border-white/10 px-4 py-2.5 text-xs text-white shadow-lg print:hidden"
+          className="fixed bottom-[4.85rem] md:bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] flex items-center gap-3 rounded-xl bg-[var(--dl-ink)] dark:bg-[#2F3136] border border-white/15 px-3.5 py-2 text-xs text-white shadow-xl print:hidden"
         >
           <span>{toast.text}</span>
           {toast.canUndo && (
             <button
               type="button"
               onClick={undoLast}
-              className="font-semibold text-[#91B6DC] hover:underline"
+              className="font-semibold text-[var(--dl-brand)] hover:underline"
             >
               {t.shell.undo}
             </button>

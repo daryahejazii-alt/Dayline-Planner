@@ -67,4 +67,9 @@ export interface AppBindings {
     name?: string;
     picture?: string;
   } | null>;
+  AI_CLIENT_FACTORY?: (apiKey: string, gatewayUrl?: string) => {
+    models: {
+      generateContent: (params: Record<string, unknown>) => Promise<{ text?: string }>;
+    };
+  };
 }

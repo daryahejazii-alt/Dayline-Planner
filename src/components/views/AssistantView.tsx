@@ -596,7 +596,7 @@ export const AssistantView: React.FC = () => {
                         setPendingReschedule(null);
                         setCharState('success');
                       }}
-                      className="inline-flex items-center gap-1 rounded-xl bg-[var(--dl-primary)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)]"
+                      className="inline-flex items-center gap-1 rounded-xl bg-[var(--dl-accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
                     >
                       <Check className="w-3.5 h-3.5" />
                       {isFa ? 'اعمال تغییرات' : 'Apply Changes'}
@@ -701,7 +701,7 @@ export const AssistantView: React.FC = () => {
                     <div
                       className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-line ${
                         msg.role === 'user'
-                          ? 'bg-[var(--dl-primary)] text-white'
+                          ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]'
                           : 'border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)]'
                       }`}
                     >
@@ -759,7 +759,7 @@ export const AssistantView: React.FC = () => {
                   type="submit"
                   disabled={busy || !inputText.trim()}
                   aria-label={isFa ? 'ارسال پیام' : 'Send message'}
-                  className="flex h-10 px-4 items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-primary)] text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)] disabled:opacity-50"
+                  className="flex h-10 px-4 items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-accent)] text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5 rtl:rotate-180" />
                   <span className="hidden sm:inline">{isFa ? 'ارسال' : 'Send'}</span>
@@ -900,7 +900,7 @@ export const AssistantView: React.FC = () => {
                   setNewNoteLabel('');
                   setNewNoteContent('');
                 }}
-                className="rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)]"
+                className="rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
               >
                 {isFa ? 'افزودن به حافظه' : 'Save Note'}
               </button>

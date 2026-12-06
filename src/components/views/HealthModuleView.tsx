@@ -418,7 +418,7 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
                             }
                             className={`rounded-lg px-2.5 py-1 text-xs border ${
                               active
-                                ? 'bg-[var(--dl-primary)] text-white border-[var(--dl-primary)]'
+                                ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] border-[var(--dl-accent)]'
                                 : 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-muted)]'
                             }`}
                           >
@@ -437,7 +437,7 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
                   />
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white min-h-[40px]"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] min-h-[40px]"
                   >
                     <Plus className="w-4 h-4" />
                     <span>{isFa ? 'ثبت دوره' : 'Save Cycle Log'}</span>
@@ -544,7 +544,7 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
                   onClick={() => setActivityType(pr.id)}
                   className={`rounded-lg px-2.5 py-1 text-xs font-medium border ${
                     activityType === pr.id
-                      ? 'bg-[var(--dl-primary)] text-white border-[var(--dl-primary)]'
+                      ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] border-[var(--dl-accent)]'
                       : 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-muted)]'
                   }`}
                 >
@@ -613,7 +613,7 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white min-h-[40px]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] min-h-[40px]"
             >
               <Plus className="w-4 h-4" />
               <span>{isFa ? 'ثبت تمرین' : 'Save Workout'}</span>
@@ -759,7 +759,7 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
                         );
                         setRawImportText('');
                       }}
-                      className="rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold disabled:opacity-40"
+                      className="rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-4 py-2 text-xs font-semibold disabled:opacity-40"
                     >
                       {isFa ? 'تأیید و ورود داده‌ها' : 'Confirm Import'}
                     </button>

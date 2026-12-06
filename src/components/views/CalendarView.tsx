@@ -88,6 +88,7 @@ export const CalendarView: React.FC = () => {
   const [googleMsg, setGoogleMsg] = useState('');
   const [googleErr, setGoogleErr] = useState('');
   const [confirmPushOpen, setConfirmPushOpen] = useState(false);
+  const [syncToolsOpen, setSyncToolsOpen] = useState(false);
 
   const icsInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -233,6 +234,27 @@ export const CalendarView: React.FC = () => {
   const dualSelected = formatDualDate(anchorIso, activeCal, digits, lang);
   const reportingCurrency = store.moneySettings.reportingCurrency ?? store.moneySettings.currency;
 
+  const selectedDayBusyMinutes =
+    selectedDayTasks.reduce((sum, tk) => sum + (tk.status === 'wont_do' ? 0 : tk.estimatedMinutes || 30), 0) +
+    selectedDayClasses.reduce((sum, cls) => {
+      const [sh, sm] = cls.startTime.split(':').map(Number);
+      const [eh, em] = cls.endTime.split(':').map(Number);
+      return sum + Math.max(0, (eh * 60 + em) - (sh * 60 + sm));
+    }, 0);
+  const selectedDayFreeMinutes = Math.max(0, (store.preferences.dailyCapacityMinutes || 360) - selectedDayBusyMinutes);
+  const freeHrs = Math.floor(selectedDayFreeMinutes / 60);
+  const freeMins = selectedDayFreeMinutes % 60;
+  const freeTimeLabel =
+    selectedDayFreeMinutes <= 0
+      ? isFa ? 'ظرفیت کامل' : 'Fully booked'
+      : freeHrs > 0
+        ? isFa
+          ? `${formatDigits(freeHrs, digits)} ساعت ${freeMins > 0 ? `${formatDigits(freeMins, digits)} د` : ''} آزاد`
+          : `${formatDigits(freeHrs, digits)}h ${freeMins > 0 ? `${formatDigits(freeMins, digits)}m ` : ''}free`
+        : isFa
+          ? `${formatDigits(freeMins, digits)} دقیقه آزاد`
+          : `${formatDigits(freeMins, digits)}m free`;
+
   const handleNavigate = (dir: -1 | 1) => {
     if (viewMode === 'day' || viewMode === 'schedule') setAnchorIso((d) => addDaysIso(d, dir));
     else if (viewMode === 'threeDay') setAnchorIso((d) => addDaysIso(d, dir * 3));
@@ -347,22 +369,22 @@ export const CalendarView: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* Toolbar */}
-      <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3">
-        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
+      {/* Streamlined Header & Compact Controls */}
+      <div className="space-y-2.5 pb-3 border-b border-[var(--dl-border-soft)] sm:rounded-2xl sm:border sm:border-[var(--dl-border)] sm:bg-[var(--dl-surface)] sm:p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
               onClick={() => handleNavigate(-1)}
               aria-label={t.prevAria}
-              className="rounded-xl border border-[var(--dl-border)] text-[var(--dl-ink)] p-2 hover:bg-[var(--dl-surface-muted)] min-h-[40px] min-w-[40px] flex items-center justify-center"
+              className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)] p-1.5 hover:bg-[var(--dl-surface-muted)] min-h-[36px] min-w-[36px] flex items-center justify-center"
             >
               {isRtl ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
             </button>
             <button
               type="button"
               onClick={() => setAnchorIso(today)}
-              className="rounded-xl border border-[var(--dl-border)] px-3 py-2 text-xs font-medium text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)] min-h-[40px]"
+              className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)] min-h-[36px]"
             >
               {t.todayBtn}
             </button>
@@ -370,12 +392,12 @@ export const CalendarView: React.FC = () => {
               type="button"
               onClick={() => handleNavigate(1)}
               aria-label={t.nextAria}
-              className="rounded-xl border border-[var(--dl-border)] text-[var(--dl-ink)] p-2 hover:bg-[var(--dl-surface-muted)] min-h-[40px] min-w-[40px] flex items-center justify-center"
+              className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)] p-1.5 hover:bg-[var(--dl-surface-muted)] min-h-[36px] min-w-[36px] flex items-center justify-center"
             >
               {isRtl ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
             </button>
 
-            <h1 className="ms-2 font-editorial text-lg sm:text-xl font-bold text-[var(--dl-ink)] tabular-nums">
+            <h1 className="ms-1.5 font-editorial text-lg sm:text-xl font-bold text-[var(--dl-ink)] tabular-nums truncate">
               {viewMode === 'month'
                 ? formatDigits(monthGrid.title, digits)
                 : viewMode === 'year'
@@ -384,13 +406,13 @@ export const CalendarView: React.FC = () => {
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Calendar System Toggle */}
-            <div className="flex items-center rounded-xl bg-[var(--dl-surface-muted)] p-1" role="group" aria-label={t.calSystemAria}>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Compact Calendar System Toggle */}
+            <div className="flex items-center rounded-xl bg-[var(--dl-surface-muted)] p-0.5" role="group" aria-label={t.calSystemAria}>
               <button
                 type="button"
                 onClick={() => setCalOverride('solar_hijri')}
-                className={`rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap ${
+                className={`rounded-lg px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
                   activeCal === 'solar_hijri' ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs' : 'text-[var(--dl-ink-muted)]'
                 }`}
               >
@@ -399,7 +421,7 @@ export const CalendarView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setCalOverride('gregorian')}
-                className={`rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap ${
+                className={`rounded-lg px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
                   activeCal === 'gregorian' ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs' : 'text-[var(--dl-ink-muted)]'
                 }`}
               >
@@ -407,64 +429,135 @@ export const CalendarView: React.FC = () => {
               </button>
             </div>
 
-            {/* 7 View Modes including shared Hourly Schedule */}
-            <div className="flex flex-wrap items-center rounded-xl bg-[var(--dl-surface-muted)] p-1" role="group" aria-label={t.viewModeAria}>
-              {(
-                [
-                  { id: 'day', label: t.day },
-                  { id: 'schedule', label: isFa ? 'ساعتی' : 'Schedule' },
-                  { id: 'threeDay', label: t.threeDay },
-                  { id: 'week', label: t.week },
-                  { id: 'month', label: t.month },
-                  { id: 'year', label: t.year },
-                  { id: 'agenda', label: t.agenda },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => handleSetViewMode(m.id)}
-                  className={`rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap ${
-                    viewMode === m.id ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs' : 'text-[var(--dl-ink-muted)]'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
+            <button
+              type="button"
+              onClick={() => setSyncToolsOpen((v) => !v)}
+              aria-expanded={syncToolsOpen}
+              data-testid="calendar-sync-tools-toggle"
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold min-h-[34px] whitespace-nowrap ${
+                syncToolsOpen
+                  ? 'border-[var(--dl-brand)] bg-[var(--dl-brand-tint)] text-[var(--dl-ink)]'
+                  : 'border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)]'
+              }`}
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[var(--dl-brand)]" />
+              <span>{isFa ? 'همگام‌سازی' : 'Sync'}</span>
+            </button>
           </div>
         </div>
 
-        {/* Second Row: Domain Filter Pills + ICS / Google Calendar Sync */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--dl-border-soft)]">
-          <div className="flex flex-wrap items-center gap-1.5">
+        {/* Single-Row Scrollable View Modes */}
+        <div className="flex items-center justify-between gap-2">
+          <div
+            className="flex items-center gap-0.5 rounded-xl bg-[var(--dl-surface-muted)] p-0.5 overflow-x-auto no-scrollbar max-w-full"
+            role="group"
+            aria-label={t.viewModeAria}
+          >
             {(
               [
-                { id: 'all', label: t.filterAll },
-                { id: 'tasks', label: t.filterTasks },
-                { id: 'deadlines', label: t.filterDeadlines },
-                { id: 'classes', label: t.filterClasses },
-                { id: 'medicine', label: t.filterMeds },
-                { id: 'health', label: isFa ? 'سلامت' : 'Health' },
-                { id: 'finance', label: t.filterFinance },
+                { id: 'day', label: t.day },
+                { id: 'schedule', label: isFa ? 'ساعتی' : 'Schedule' },
+                { id: 'threeDay', label: t.threeDay },
+                { id: 'week', label: t.week },
+                { id: 'month', label: t.month },
+                { id: 'year', label: t.year },
+                { id: 'agenda', label: t.agenda },
               ] as const
-            ).map((f) => (
+            ).map((m) => (
               <button
-                key={f.id}
+                key={m.id}
                 type="button"
-                onClick={() => setDomainFilter(f.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                  domainFilter === f.id
-                    ? 'bg-[var(--dl-primary)] text-white'
-                    : 'border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
+                onClick={() => handleSetViewMode(m.id)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
+                  viewMode === m.id ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs' : 'text-[var(--dl-ink-muted)]'
                 }`}
               >
-                {f.label}
+                {m.label}
               </button>
             ))}
           </div>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+        {/* Compact Horizontal Weekly Date Strip */}
+        <div
+          data-testid="calendar-weekly-strip"
+          className="grid grid-cols-7 gap-1 pt-1.5 border-t border-[var(--dl-border-soft)]"
+        >
+          {weekDays.map((iso) => {
+            const isSelectedDay = iso === anchorIso;
+            const isTodayDay = iso === today;
+            const dayIndicators = getCellIndicators(iso);
+            const dualDay = formatDualDate(iso, activeCal, digits, lang);
+            const dayNum = dualDay.primary.match(/\d+|[۰-۹]+/)?.[0] ?? iso.slice(8, 10);
+            const hasTask = dayIndicators.some((d) => d.tone === 'task');
+            const hasDeadline = dayIndicators.some((d) => d.tone === 'deadline');
+            const hasClass = dayIndicators.some((d) => d.tone === 'class');
+            return (
+              <button
+                key={`strip-${iso}`}
+                type="button"
+                onClick={() => setAnchorIso(iso)}
+                className={`flex flex-col items-center justify-center rounded-xl py-1 px-0.5 transition-colors min-h-[48px] ${
+                  isSelectedDay
+                    ? 'bg-[var(--dl-brand-tint)] border border-[var(--dl-brand)]'
+                    : 'hover:bg-[var(--dl-surface-subtle)] border border-transparent'
+                }`}
+              >
+                <span className="text-[10px] font-medium text-[var(--dl-ink-muted)] truncate max-w-full">
+                  {dualDay.weekdayName.slice(0, 3)}
+                </span>
+                <span
+                  className={`mt-0.5 flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold tabular-nums ${
+                    isSelectedDay
+                      ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]'
+                      : isTodayDay
+                        ? 'text-[var(--dl-primary-text)] ring-1 ring-[var(--dl-brand)]'
+                        : 'text-[var(--dl-ink)]'
+                  }`}
+                >
+                  {dayNum}
+                </span>
+                <span className="mt-0.5 flex items-center gap-0.5 h-1.5">
+                  {hasTask && <span className="h-1.5 w-1.5 rounded-full bg-[var(--dl-brand)]" />}
+                  {hasClass && <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />}
+                  {hasDeadline && <span className="h-1.5 w-1.5 rounded-full bg-[var(--dl-danger)]" />}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Single-Row Scrollable Domain Filters */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
+          {(
+            [
+              { id: 'all', label: t.filterAll },
+              { id: 'tasks', label: t.filterTasks },
+              { id: 'deadlines', label: t.filterDeadlines },
+              { id: 'classes', label: t.filterClasses },
+              { id: 'medicine', label: t.filterMeds },
+              { id: 'health', label: isFa ? 'سلامت' : 'Health' },
+              { id: 'finance', label: t.filterFinance },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setDomainFilter(f.id)}
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
+                domainFilter === f.id
+                  ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]'
+                  : 'border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Collapsible ICS & Google Calendar Sync Drawer */}
+        {syncToolsOpen && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--dl-border-soft)]">
             <input
               ref={icsInputRef}
               type="file"
@@ -480,7 +573,7 @@ export const CalendarView: React.FC = () => {
             <button
               type="button"
               onClick={() => icsInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] px-3 py-1.5 text-xs font-medium text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)] whitespace-nowrap min-h-[36px]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] px-3 py-1.5 text-xs font-medium text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)] whitespace-nowrap min-h-[36px]"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>{t.importIcs}</span>
@@ -488,7 +581,7 @@ export const CalendarView: React.FC = () => {
             <button
               type="button"
               onClick={handleExportICS}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] px-3 py-1.5 text-xs font-medium text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)] whitespace-nowrap min-h-[36px]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface)] px-3 py-1.5 text-xs font-medium text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)] whitespace-nowrap min-h-[36px]"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{t.exportIcs}</span>
@@ -496,13 +589,13 @@ export const CalendarView: React.FC = () => {
             <button
               type="button"
               onClick={() => setGoogleModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--dl-primary-soft-ink)] hover:opacity-90 whitespace-nowrap min-h-[36px]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-brand-tint)] px-3 py-1.5 text-xs font-semibold text-[var(--dl-primary-text)] hover:opacity-90 whitespace-nowrap min-h-[36px]"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>{t.googleSyncBtn}</span>
             </button>
           </div>
-        </div>
+        )}
       </div>
 
       {/* MONTH VIEW */}
@@ -557,8 +650,12 @@ export const CalendarView: React.FC = () => {
                     <div className="flex items-center justify-between w-full gap-1">
                       <span className="inline-flex items-center gap-1 min-w-0">
                         <span
-                          className={`text-xs font-semibold tabular-nums ${
-                            isTodayCell ? 'text-[var(--dl-primary-text)] underline' : 'text-[var(--dl-ink)]'
+                          className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
+                            isSelected
+                              ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]'
+                              : isTodayCell
+                                ? 'text-[var(--dl-primary-text)] ring-1 ring-[var(--dl-brand)]'
+                                : 'text-[var(--dl-ink)]'
                           }`}
                         >
                           {formatDigits(cell.dayNumber, digits)}
@@ -583,7 +680,7 @@ export const CalendarView: React.FC = () => {
                         )}
                       </span>
                       {store.preferences.showDualDates && (
-                        <span className="text-[10px] text-[var(--dl-ink-subtle)] tabular-nums truncate">{altShort}</span>
+                        <span className="hidden sm:inline text-[10px] text-[var(--dl-ink-subtle)] tabular-nums truncate">{altShort}</span>
                       )}
                     </div>
 
@@ -594,31 +691,52 @@ export const CalendarView: React.FC = () => {
                     )}
 
                     {items.length > 0 && (
-                      <div className="mt-1 space-y-0.5 w-full">
-                        {items.slice(0, 2).map((it) => (
-                          <div
-                            key={it.key}
-                            className={`truncate rounded px-1 py-0.5 text-[10px] ${
-                              it.tone === 'done'
-                                ? 'bg-[var(--dl-surface-muted)] text-[var(--dl-ink-subtle)] line-through'
-                                : it.tone === 'class'
-                                  ? 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
+                      <>
+                        {/* Compact Category Dots on small mobile screens */}
+                        <div className="sm:hidden flex items-center gap-1 mt-1">
+                          {items.slice(0, 4).map((it) => (
+                            <span
+                              key={`dot-${it.key}`}
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                it.tone === 'done'
+                                  ? 'bg-[var(--dl-ink-subtle)]'
                                   : it.tone === 'deadline'
-                                    ? 'bg-[#FDF5F2] dark:bg-[#33201C] text-[var(--dl-danger)]'
+                                    ? 'bg-[var(--dl-danger)]'
                                     : it.tone === 'bill'
-                                      ? 'bg-[#FFF8EB] dark:bg-[#2F2617] text-[var(--dl-warning)]'
-                                      : 'bg-[var(--dl-surface-muted)] text-[var(--dl-ink)]'
-                            }`}
-                          >
-                            {it.label}
-                          </div>
-                        ))}
-                        {items.length > 2 && (
-                          <div className="text-[10px] text-[var(--dl-ink-muted)] tabular-nums">
-                            {t.moreCount(formatDigits(items.length - 2, digits))}
-                          </div>
-                        )}
-                      </div>
+                                      ? 'bg-[var(--dl-warning)]'
+                                      : it.tone === 'class'
+                                        ? 'bg-indigo-400'
+                                        : 'bg-[var(--dl-brand)]'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <div className="hidden sm:block mt-1 space-y-0.5 w-full">
+                          {items.slice(0, 2).map((it) => (
+                            <div
+                              key={it.key}
+                              className={`truncate rounded px-1 py-0.5 text-[10px] ${
+                                it.tone === 'done'
+                                  ? 'bg-[var(--dl-surface-muted)] text-[var(--dl-ink-subtle)] line-through'
+                                  : it.tone === 'class'
+                                    ? 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
+                                    : it.tone === 'deadline'
+                                      ? 'bg-[#FDF5F2] dark:bg-[#33201C] text-[var(--dl-danger)]'
+                                      : it.tone === 'bill'
+                                        ? 'bg-[#FFF8EB] dark:bg-[#2F2617] text-[var(--dl-warning)]'
+                                        : 'bg-[var(--dl-surface-muted)] text-[var(--dl-ink)]'
+                              }`}
+                            >
+                              {it.label}
+                            </div>
+                          ))}
+                          {items.length > 2 && (
+                            <div className="text-[10px] text-[var(--dl-ink-muted)] tabular-nums">
+                              {t.moreCount(formatDigits(items.length - 2, digits))}
+                            </div>
+                          )}
+                        </div>
+                      </>
                     )}
                   </button>
                 );
@@ -643,18 +761,26 @@ export const CalendarView: React.FC = () => {
             )}
           </div>
 
-          {/* Selected Day Drawer Panel */}
+          {/* Selected Day Hairline Agenda Panel */}
           <div className="lg:col-span-4 rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-3.5">
-            <div>
-              <p className="text-xs text-[var(--dl-ink-muted)]">
-                {dualSelected.weekdayName} · {dualSelected.secondary}
-              </p>
-              <h2 className="text-base font-bold text-[var(--dl-ink)] tabular-nums">{dualSelected.primary}</h2>
-              {selectedHolidays.map((h) => (
-                <div key={h.id} className="mt-1 text-xs font-medium text-[var(--dl-warning)]">
-                  ★ {h.label}
-                </div>
-              ))}
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-xs text-[var(--dl-ink-muted)]">
+                  {dualSelected.weekdayName} · {dualSelected.secondary}
+                </p>
+                <h2 className="text-base font-bold text-[var(--dl-ink)] tabular-nums">{dualSelected.primary}</h2>
+                {selectedHolidays.map((h) => (
+                  <div key={h.id} className="mt-1 text-xs font-medium text-[var(--dl-warning)]">
+                    ★ {h.label}
+                  </div>
+                ))}
+              </div>
+              <span
+                data-testid="calendar-free-time-chip"
+                className="rounded-lg bg-[var(--dl-brand-tint)] px-2.5 py-1 text-[11px] font-semibold text-[var(--dl-primary-text)] tabular-nums shrink-0"
+              >
+                {freeTimeLabel}
+              </span>
             </div>
 
             <form
@@ -676,7 +802,7 @@ export const CalendarView: React.FC = () => {
               <button
                 type="submit"
                 aria-label={t.addForDateAria}
-                className="rounded-xl bg-[var(--dl-primary)] p-2 text-white hover:bg-[var(--dl-primary-hover)] min-h-[38px] min-w-[38px] flex items-center justify-center"
+                className="rounded-xl bg-[var(--dl-accent)] p-2 text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[38px] min-w-[38px] flex items-center justify-center"
               >
                 <Plus className="w-4 h-4" />
               </button>
@@ -830,9 +956,9 @@ export const CalendarView: React.FC = () => {
               </div>
             )}
 
-            {/* Tasks */}
+            {/* Flat Hairline Agenda Tasks */}
             {(domainFilter === 'all' || domainFilter === 'tasks') && (
-              <div className="space-y-2">
+              <div className="divide-y divide-[var(--dl-border-soft)]">
                 {selectedDayTasks.length === 0 &&
                 selectedDayClasses.length === 0 &&
                 selectedDayMeds.length === 0 &&
@@ -849,7 +975,7 @@ export const CalendarView: React.FC = () => {
                     </button>
                   </div>
                 ) : (
-                  selectedDayTasks.map((task) => <TaskRow key={task.id} task={task} compact />)
+                  selectedDayTasks.map((task) => <TaskRow key={task.id} task={task} compact variant="flat" />)
                 )}
               </div>
             )}
@@ -1022,15 +1148,15 @@ export const CalendarView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openQuickAddWithDefaults({ scheduledDate: anchorIso })}
-                className="rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold"
+                className="rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] px-4 py-2 text-xs font-semibold"
               >
                 + {isFa ? 'افزودن تسک یا رویداد' : 'Add Task or Event'}
               </button>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="divide-y divide-[var(--dl-border-soft)]">
               {selectedDayTasks.map((tk) => (
-                <TaskRow key={tk.id} task={tk} showOrderControls />
+                <TaskRow key={tk.id} task={tk} showOrderControls variant="flat" />
               ))}
             </div>
           )}
@@ -1071,7 +1197,7 @@ export const CalendarView: React.FC = () => {
                           !c.inCurrentMonth
                             ? 'opacity-25 text-[var(--dl-ink-subtle)]'
                             : c.iso === today
-                              ? 'bg-[var(--dl-primary)] text-white font-bold'
+                              ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] font-bold'
                               : count > 0
                                 ? 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)] font-semibold'
                                 : 'text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)]'
@@ -1162,7 +1288,7 @@ export const CalendarView: React.FC = () => {
                 type="button"
                 disabled={googleBusy}
                 onClick={() => void handleConnectGoogle()}
-                className="w-full rounded-xl bg-[var(--dl-primary)] text-white py-2.5 text-xs font-semibold hover:bg-[var(--dl-primary-hover)] disabled:opacity-60"
+                className="w-full rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] py-2.5 text-xs font-semibold hover:bg-[var(--dl-accent-hover)] disabled:opacity-60"
               >
                 {t.googleConnectBtn}
               </button>
@@ -1218,7 +1344,7 @@ export const CalendarView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void handleConfirmPushGoogle()}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary)] text-white px-3 py-1.5 font-semibold"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-3 py-1.5 font-semibold"
                     >
                       <Check className="w-3.5 h-3.5" />
                       <span>{t.confirmWriteBtn}</span>

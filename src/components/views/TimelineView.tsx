@@ -551,7 +551,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
             data-testid="timeline-draw-mode-toggle"
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 h-9 text-xs font-medium transition-colors ${
               drawMode
-                ? 'border-[var(--dl-primary)] bg-[var(--dl-primary)] text-white shadow-sm'
+                ? 'border-[var(--dl-accent)] bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] shadow-sm'
                 : 'border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]'
             }`}
           >
@@ -715,7 +715,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                 estimatedMinutes: 60,
               })
             }
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-3.5 py-2.5 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)] transition-colors"
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-3.5 py-2.5 text-xs font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] transition-colors"
           >
             <Plus className="w-4 h-4" />
             {t.addAtHourBtn} ({formatDateLabel(selectedDate, prefs.primaryCalendar, digits, false, lang)})

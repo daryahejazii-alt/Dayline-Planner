@@ -204,7 +204,7 @@ export const BudgetView: React.FC = () => {
             type="button"
             onClick={() => setQuickAddOpen((v) => !v)}
             data-testid="budget-quick-add-toggle"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)] min-h-[40px] whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-3.5 py-2 text-xs font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[40px] whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             <span>{quickAddOpen ? t.collapseQuickAdd : t.quickAddTransaction}</span>
@@ -467,7 +467,7 @@ export const BudgetView: React.FC = () => {
             <button
               type="submit"
               data-testid="budget-submit-btn"
-              className="rounded-lg bg-[var(--dl-primary)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)]"
+              className="rounded-lg bg-[var(--dl-accent)] px-4 py-2 text-xs font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
             >
               {t.moneySubmit}
             </button>
@@ -611,7 +611,7 @@ export const BudgetView: React.FC = () => {
               <button
                 type="submit"
                 data-testid="add-budget-tag-btn"
-                className="rounded-lg bg-[var(--dl-primary)] px-3 py-2 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)] whitespace-nowrap"
+                className="rounded-lg bg-[var(--dl-accent)] px-3 py-2 text-xs font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] whitespace-nowrap"
               >
                 {t.addBudgetTagBtn}
               </button>
@@ -890,7 +890,7 @@ export const BudgetView: React.FC = () => {
               />
               <button
                 type="submit"
-                className="sm:col-span-1 rounded-lg bg-[var(--dl-primary)] px-3 py-2 text-xs font-medium text-white"
+                className="sm:col-span-1 rounded-lg bg-[var(--dl-accent)] px-3 py-2 text-xs font-medium text-[var(--dl-accent-ink)]"
               >
                 {t.addBtn}
               </button>
@@ -985,7 +985,7 @@ export const BudgetView: React.FC = () => {
               />
               <button
                 type="submit"
-                className="sm:col-span-1 rounded-lg bg-[var(--dl-primary)] px-3 py-2 text-xs font-medium text-white"
+                className="sm:col-span-1 rounded-lg bg-[var(--dl-accent)] px-3 py-2 text-xs font-medium text-[var(--dl-accent-ink)]"
               >
                 {t.addBtn}
               </button>
@@ -1033,7 +1033,7 @@ export const BudgetView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => confirmScheduledMoneyEntry(entry.id)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary)] px-2.5 py-1 text-[11px] font-medium text-white"
+                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-accent)] px-2.5 py-1 text-[11px] font-medium text-[var(--dl-accent-ink)]"
                       >
                         <Check className="w-3 h-3" />
                         {t.confirmPaidBtn}
@@ -1122,7 +1122,7 @@ export const BudgetView: React.FC = () => {
               />
               <button
                 type="submit"
-                className="sm:col-span-1 rounded-lg bg-[var(--dl-primary)] px-3 py-2 text-xs font-medium text-white"
+                className="sm:col-span-1 rounded-lg bg-[var(--dl-accent)] px-3 py-2 text-xs font-medium text-[var(--dl-accent-ink)]"
               >
                 {t.addBtn}
               </button>

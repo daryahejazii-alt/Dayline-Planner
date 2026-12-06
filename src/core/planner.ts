@@ -844,16 +844,115 @@ export function buildHourlyTimeline(
   };
 }
 
-// ---------- Dynamic Accent Color Palette Generator ----------
+// ---------- Dynamic Theme Collections, WCAG Contrast Guard & Accent Palette Generator ----------
 
-function parseHexRgb(hex: string): [number, number, number] {
-  const clean = hex.replace('#', '').trim();
+export interface ThemeCollectionPreset {
+  id: string;
+  name: string;
+  nameFa: string;
+  lightPrimary: string;
+  lightAccent: string;
+  darkPrimary: string;
+  darkAccent: string;
+}
+
+export const THEME_COLLECTIONS: ThemeCollectionPreset[] = [
+  {
+    id: 'signature_blue',
+    name: 'Signature Blue',
+    nameFa: 'آبی امضای دِی‌لاین',
+    lightPrimary: '#80B5EF',
+    lightAccent: '#193B60',
+    darkPrimary: '#80B5EF',
+    darkAccent: '#FFFFFF',
+  },
+  {
+    id: 'ocean',
+    name: 'Ocean',
+    nameFa: 'اقیانوس',
+    lightPrimary: '#65C1D5',
+    lightAccent: '#174C60',
+    darkPrimary: '#65C1D5',
+    darkAccent: '#FFFFFF',
+  },
+  {
+    id: 'matcha',
+    name: 'Matcha',
+    nameFa: 'ماچا',
+    lightPrimary: '#A7C78B',
+    lightAccent: '#344D29',
+    darkPrimary: '#A7C78B',
+    darkAccent: '#FFFFFF',
+  },
+  {
+    id: 'lavender',
+    name: 'Lavender',
+    nameFa: 'اسطوخودوس',
+    lightPrimary: '#B9A5E8',
+    lightAccent: '#49366F',
+    darkPrimary: '#B9A5E8',
+    darkAccent: '#FFFFFF',
+  },
+  {
+    id: 'terracotta',
+    name: 'Terracotta',
+    nameFa: 'سفالی',
+    lightPrimary: '#E5A18B',
+    lightAccent: '#773E30',
+    darkPrimary: '#E5A18B',
+    darkAccent: '#FFFFFF',
+  },
+  {
+    id: 'golden_hour',
+    name: 'Golden Hour',
+    nameFa: 'ساعت طلایی',
+    lightPrimary: '#E8C46E',
+    lightAccent: '#59451D',
+    darkPrimary: '#E8C46E',
+    darkAccent: '#FFFFFF',
+  },
+  {
+    id: 'rose',
+    name: 'Rose',
+    nameFa: 'رز',
+    lightPrimary: '#E4A5BC',
+    lightAccent: '#74394F',
+    darkPrimary: '#E4A5BC',
+    darkAccent: '#FFFFFF',
+  },
+  {
+    id: 'monochrome',
+    name: 'Monochrome',
+    nameFa: 'تک‌رنگ',
+    lightPrimary: '#C3C7CD',
+    lightAccent: '#24272C',
+    darkPrimary: '#C3C7CD',
+    darkAccent: '#FFFFFF',
+  },
+  {
+    id: 'navy',
+    name: 'Navy',
+    nameFa: 'سرمه‌ای',
+    lightPrimary: '#7093C4',
+    lightAccent: '#142C4D',
+    darkPrimary: '#7093C4',
+    darkAccent: '#FFFFFF',
+  },
+];
+
+export function normalizeHexColor(hex: string, fallback = '#193B60'): string {
+  const clean = (hex || '').replace('#', '').trim();
   const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
-  if (!/^[0-9a-fA-F]{6}$/.test(full)) return [25, 59, 96];
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return fallback.toUpperCase();
+  return `#${full.toUpperCase()}`;
+}
+
+export function parseHexRgb(hex: string): [number, number, number] {
+  const normalized = normalizeHexColor(hex);
   return [
-    parseInt(full.slice(0, 2), 16),
-    parseInt(full.slice(2, 4), 16),
-    parseInt(full.slice(4, 6), 16),
+    parseInt(normalized.slice(1, 3), 16),
+    parseInt(normalized.slice(3, 5), 16),
+    parseInt(normalized.slice(5, 7), 16),
   ];
 }
 
@@ -861,7 +960,259 @@ function mixHex(rgbA: [number, number, number], rgbB: [number, number, number], 
   const r = Math.round(rgbA[0] * (1 - weightB) + rgbB[0] * weightB);
   const g = Math.round(rgbA[1] * (1 - weightB) + rgbB[1] * weightB);
   const b = Math.round(rgbA[2] * (1 - weightB) + rgbB[2] * weightB);
-  return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('')}`;
+  return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
+export function getRelativeLuminance(hex: string): number {
+  const [r, g, b] = parseHexRgb(hex).map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function getContrastRatio(hexA: string, hexB: string): number {
+  const l1 = getRelativeLuminance(hexA);
+  const l2 = getRelativeLuminance(hexB);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+export function pickAccessibleInk(bgHex: string, lightInk = '#FFFFFF', darkInk = '#172435'): string {
+  return getContrastRatio(bgHex, lightInk) >= getContrastRatio(bgHex, darkInk) ? lightInk : darkInk;
+}
+
+export function ensureContrastAgainstSurface(
+  fgHex: string,
+  surfaceHex: string,
+  isDarkSurface: boolean,
+  minRatio = 4.5
+): { color: string; adjusted: boolean; ratio: number } {
+  const cleanFg = normalizeHexColor(fgHex);
+  const initialRatio = getContrastRatio(cleanFg, surfaceHex);
+  if (initialRatio >= minRatio) {
+    return { color: cleanFg, adjusted: false, ratio: Math.round(initialRatio * 100) / 100 };
+  }
+  const fgRgb = parseHexRgb(cleanFg);
+  const targetRgb: [number, number, number] = isDarkSurface ? [244, 244, 245] : [23, 36, 53];
+  for (let step = 1; step <= 20; step++) {
+    const candidate = mixHex(fgRgb, targetRgb, step / 20);
+    const ratio = getContrastRatio(candidate, surfaceHex);
+    if (ratio >= minRatio) {
+      return { color: candidate, adjusted: true, ratio: Math.round(ratio * 100) / 100 };
+    }
+  }
+  const fallback = isDarkSurface ? '#F4F4F5' : '#172435';
+  return { color: fallback, adjusted: true, ratio: Math.round(getContrastRatio(fallback, surfaceHex) * 100) / 100 };
+}
+
+export interface ThemeContrastReport {
+  isValid: boolean;
+  warnings: string[];
+  accentContrastOnSurface: number;
+  accentButtonInkRatio: number;
+  primaryGraphicRatio: number;
+}
+
+export interface DaylineThemeTokens {
+  isDark: boolean;
+  bg: string;
+  surface: string;
+  surfaceElevated: string;
+  surfaceMuted: string;
+  surfaceSubtle: string;
+  border: string;
+  borderSoft: string;
+  borderInput: string;
+  ink: string;
+  inkMuted: string;
+  inkSubtle: string;
+  brandPrimary: string;
+  brandPrimaryTint: string;
+  accent: string;
+  accentHover: string;
+  accentInk: string;
+  primary: string;
+  secondary: string;
+  softBlue: string;
+  primaryHover: string;
+  primarySoft: string;
+  primarySoftInk: string;
+  primaryText: string;
+  upNextTop: string;
+  upNextBottom: string;
+  upNextWave: string;
+  contrast: ThemeContrastReport;
+}
+
+export function buildDaylineThemeTokens(
+  opts: {
+    lightPrimary?: string;
+    lightAccent?: string;
+    darkPrimary?: string;
+    darkAccent?: string;
+    accentColor?: string;
+  },
+  isDark: boolean
+): DaylineThemeTokens {
+  const white: [number, number, number] = [255, 255, 255];
+  const black: [number, number, number] = [23, 36, 53];
+
+  if (isDark) {
+    // Independent Soft Charcoal foundation (never tinted dark navy/brown/green)
+    const bg = '#202124';
+    const surface = '#2C2D31';
+    const surfaceElevated = '#383A40';
+    const surfaceMuted = '#35373D';
+    const surfaceSubtle = '#26272B';
+    const border = '#3E4047';
+    const borderSoft = '#34363C';
+    const borderInput = '#4A4D55';
+    const ink = '#F4F4F5';
+    const inkMuted = '#A1A1AA';
+    const inkSubtle = '#7D7D87';
+
+    const rawBrand = normalizeHexColor(opts.darkPrimary || opts.lightPrimary || '#80B5EF', '#80B5EF');
+    const brandSafe = ensureContrastAgainstSurface(rawBrand, surface, true, 3.0);
+    const brandPrimary = brandSafe.color;
+    const brandRgb = parseHexRgb(brandPrimary);
+    const charcoalRgb = parseHexRgb(surface);
+
+    const rawAccent = normalizeHexColor(opts.darkAccent || '#FFFFFF', '#FFFFFF');
+    const accentButtonSafe = ensureContrastAgainstSurface(rawAccent, surface, true, 3.0);
+    const accent = accentButtonSafe.color;
+    const accentInk = pickAccessibleInk(accent, '#F4F4F5', '#202124');
+    const accentHover = mixHex(parseHexRgb(accent), charcoalRgb, 0.12);
+
+    const primaryTextSafe = ensureContrastAgainstSurface(brandPrimary, surface, true, 4.5);
+    const primarySoft = mixHex(charcoalRgb, brandRgb, 0.24);
+    const primarySoftInk = ensureContrastAgainstSurface(brandPrimary, primarySoft, true, 4.5).color;
+
+    const upNextTop = mixHex(parseHexRgb('#2B3646'), brandRgb, 0.14);
+    const upNextBottom = mixHex(parseHexRgb('#26303D'), brandRgb, 0.10);
+    const upNextWave = mixHex(parseHexRgb('#34455B'), brandRgb, 0.18);
+
+    const warnings: string[] = [];
+    if (brandSafe.adjusted) {
+      warnings.push('Primary dark color was brightened slightly for Soft Charcoal visibility.');
+    }
+    if (accentButtonSafe.adjusted) {
+      warnings.push('Dark mode CTA button color was adjusted for readable contrast.');
+    }
+
+    return {
+      isDark: true,
+      bg,
+      surface,
+      surfaceElevated,
+      surfaceMuted,
+      surfaceSubtle,
+      border,
+      borderSoft,
+      borderInput,
+      ink,
+      inkMuted,
+      inkSubtle,
+      brandPrimary,
+      brandPrimaryTint: mixHex(charcoalRgb, brandRgb, 0.26),
+      accent,
+      accentHover,
+      accentInk,
+      primary: brandPrimary,
+      secondary: mixHex(brandRgb, white, 0.22),
+      softBlue: mixHex(brandRgb, white, 0.45),
+      primaryHover: mixHex(brandRgb, white, 0.14),
+      primarySoft,
+      primarySoftInk,
+      primaryText: primaryTextSafe.color,
+      upNextTop,
+      upNextBottom,
+      upNextWave,
+      contrast: {
+        isValid: warnings.length === 0,
+        warnings,
+        accentContrastOnSurface: Math.round(getContrastRatio(accent, surface) * 100) / 100,
+        accentButtonInkRatio: Math.round(getContrastRatio(accent, accentInk) * 100) / 100,
+        primaryGraphicRatio: Math.round(getContrastRatio(brandPrimary, surface) * 100) / 100,
+      },
+    };
+  }
+
+  // Light Mode: 60% Neutral Foundation + 30% Signature Blue / Primary + 10% Deep Accent
+  const bg = '#F7F8FA';
+  const surface = '#FFFFFF';
+  const surfaceElevated = '#FFFFFF';
+  const surfaceMuted = '#EEF2F7';
+  const surfaceSubtle = '#F9FAFC';
+  const border = '#E2E8F0';
+  const borderSoft = '#EDF2F7';
+  const borderInput = '#CBD5E1';
+  const ink = '#172435';
+  const inkMuted = '#64748B';
+  const inkSubtle = '#8A99AD';
+
+  const brandPrimary = normalizeHexColor(opts.lightPrimary || '#80B5EF', '#80B5EF');
+  const brandRgb = parseHexRgb(brandPrimary);
+  const rawAccent = normalizeHexColor(opts.lightAccent || opts.accentColor || '#193B60', '#193B60');
+  const accentSafe = ensureContrastAgainstSurface(rawAccent, surface, false, 4.5);
+  const accent = accentSafe.color;
+  const accentRgb = parseHexRgb(accent);
+  const accentInk = pickAccessibleInk(accent, '#FFFFFF', '#172435');
+  const accentHover = mixHex(accentRgb, black, 0.18);
+
+  const primarySoft = mixHex(white, brandRgb, 0.20);
+  const primarySoftInk = ensureContrastAgainstSurface(accent, primarySoft, false, 4.5).color;
+  const primaryTextSafe = ensureContrastAgainstSurface(mixHex(brandRgb, accentRgb, 0.35), surface, false, 4.5);
+
+  const upNextTop = mixHex(white, brandRgb, 0.24);
+  const upNextBottom = mixHex(white, brandRgb, 0.14);
+  const upNextWave = mixHex(white, brandRgb, 0.34);
+
+  const warnings: string[] = [];
+  if (accentSafe.adjusted) {
+    warnings.push('Light accent color was darkened to meet WCAG AA 4.5:1 text/button contrast.');
+  }
+  if (getContrastRatio(brandPrimary, surface) < 1.6) {
+    warnings.push('Primary highlight color is very light against white surfaces.');
+  }
+
+  return {
+    isDark: false,
+    bg,
+    surface,
+    surfaceElevated,
+    surfaceMuted,
+    surfaceSubtle,
+    border,
+    borderSoft,
+    borderInput,
+    ink,
+    inkMuted,
+    inkSubtle,
+    brandPrimary,
+    brandPrimaryTint: mixHex(white, brandRgb, 0.22),
+    accent,
+    accentHover,
+    accentInk,
+    primary: accent,
+    secondary: brandPrimary,
+    softBlue: mixHex(white, brandRgb, 0.45),
+    primaryHover: accentHover,
+    primarySoft,
+    primarySoftInk,
+    primaryText: primaryTextSafe.color,
+    upNextTop,
+    upNextBottom,
+    upNextWave,
+    contrast: {
+      isValid: warnings.length === 0,
+      warnings,
+      accentContrastOnSurface: Math.round(getContrastRatio(accent, surface) * 100) / 100,
+      accentButtonInkRatio: Math.round(getContrastRatio(accent, accentInk) * 100) / 100,
+      primaryGraphicRatio: Math.round(getContrastRatio(brandPrimary, surface) * 100) / 100,
+    },
+  };
 }
 
 export interface AccentPalette {
@@ -875,31 +1226,23 @@ export interface AccentPalette {
 }
 
 export function buildAccentPalette(accentHex: string, isDark: boolean): AccentPalette {
-  const base = parseHexRgb(accentHex);
-  const white: [number, number, number] = [255, 255, 255];
-  const darkSurface: [number, number, number] = [20, 34, 53];
-  const black: [number, number, number] = [13, 23, 38];
-
-  if (isDark) {
-    return {
-      primary: mixHex(base, white, 0.28),
-      secondary: mixHex(base, white, 0.42),
-      softBlue: mixHex(base, white, 0.58),
-      primaryHover: mixHex(base, white, 0.36),
-      primarySoft: mixHex(darkSurface, base, 0.34),
-      primarySoftInk: mixHex(base, white, 0.78),
-      primaryText: mixHex(base, white, 0.62),
-    };
-  }
-
+  const tokens = buildDaylineThemeTokens(
+    {
+      lightAccent: accentHex,
+      lightPrimary: '#80B5EF',
+      darkPrimary: '#80B5EF',
+      darkAccent: '#FFFFFF',
+    },
+    isDark
+  );
   return {
-    primary: mixHex(base, black, 0),
-    secondary: mixHex(base, white, 0.24),
-    softBlue: mixHex(base, white, 0.56),
-    primaryHover: mixHex(base, black, 0.16),
-    primarySoft: mixHex(white, base, 0.12),
-    primarySoftInk: mixHex(base, black, 0.24),
-    primaryText: mixHex(base, black, 0.1),
+    primary: tokens.primary,
+    secondary: tokens.secondary,
+    softBlue: tokens.softBlue,
+    primaryHover: tokens.primaryHover,
+    primarySoft: tokens.primarySoft,
+    primarySoftInk: tokens.primarySoftInk,
+    primaryText: tokens.primaryText,
   };
 }
 
@@ -1790,6 +2133,461 @@ export function computeAnalyticsSummary(
     },
   };
 }
+
+// ---------- Today 2.0 Pure Selectors: Up Next & Compact Hourly Window ----------
+
+export type UpNextActionKind = 'start_focus' | 'view_event' | 'schedule' | 'continue' | 'reschedule';
+
+export interface UpNextActivity {
+  kind: 'task' | 'event' | 'class' | 'medication' | 'suggestion';
+  entityKind: 'task' | 'class' | 'medication' | 'focus';
+  entityId: string | null;
+  title: string;
+  subtitle: string;
+  badgeText: string;
+  actionKind: UpNextActionKind;
+  actionLabel: string;
+  startTime: string | null;
+  endTime: string | null;
+  estimatedMinutes: number;
+  categoryLabel: string;
+  isUrgentOrNow: boolean;
+}
+
+function formatCountdownLabel(diffMinutes: number, lang: 'en' | 'fa'): string {
+  if (diffMinutes <= 0) {
+    return lang === 'fa' ? 'هم‌اکنون' : 'Now';
+  }
+  if (diffMinutes < 60) {
+    return lang === 'fa' ? `تا ${diffMinutes} دقیقه` : `In ${diffMinutes} min`;
+  }
+  const hrs = Math.floor(diffMinutes / 60);
+  const mins = diffMinutes % 60;
+  if (lang === 'fa') {
+    return mins > 0 ? `تا ${hrs} ساعت و ${mins} د` : `تا ${hrs} ساعت`;
+  }
+  return mins > 0 ? `In ${hrs}h ${mins}m` : `In ${hrs}h`;
+}
+
+export function selectUpNextActivity(
+  store: DaylineStore,
+  todayIsoStr: string,
+  nowHHMM: string,
+  lang: 'en' | 'fa' = 'en'
+): UpNextActivity {
+  const nowMin = timeToMinutes(nowHHMM);
+  const projectMap = new Map(store.projects.filter((p) => !p.deletedAt).map((p) => [p.id, p.title]));
+
+  // 1. Active running/paused focus timer takes immediate priority as "Continue"
+  if (store.activeFocusTimer && store.activeFocusTimer.status !== 'idle') {
+    const timer = store.activeFocusTimer;
+    return {
+      kind: 'task',
+      entityKind: 'focus',
+      entityId: timer.taskId,
+      title: timer.taskTitle || (lang === 'fa' ? 'جلسه تمرکز فعال' : 'Active Focus Session'),
+      subtitle:
+        lang === 'fa'
+          ? `${timer.workMinutes} دقیقه تمرکز · ${timer.status === 'paused' ? 'متوقف شده' : 'در حال اجرا'}`
+          : `${timer.workMinutes}m focus · ${timer.status === 'paused' ? 'Paused' : 'Running'}`,
+      badgeText: lang === 'fa' ? 'در حال اجرا' : 'Active',
+      actionKind: 'continue',
+      actionLabel: lang === 'fa' ? 'ادامه تمرکز' : 'Continue',
+      startTime: null,
+      endTime: null,
+      estimatedMinutes: timer.workMinutes,
+      categoryLabel: lang === 'fa' ? 'تمرکز' : 'Focus',
+      isUrgentOrNow: true,
+    };
+  }
+
+  type TimedCandidate = {
+    kind: UpNextActivity['kind'];
+    entityKind: 'task' | 'class' | 'medication';
+    entityId: string;
+    title: string;
+    startMin: number;
+    endMin: number;
+    startTime: string;
+    endTime: string | null;
+    categoryLabel: string;
+    isAppointmentOrClass: boolean;
+    hasPartialProgress: boolean;
+  };
+
+  const candidates: TimedCandidate[] = [];
+
+  for (const t of store.tasks) {
+    if (t.deletedAt || t.archivedAt || t.status !== 'pending' || t.scheduledDate !== todayIsoStr || !t.startTime) continue;
+    const sMin = timeToMinutes(t.startTime);
+    const dur = t.estimatedMinutes > 0 ? t.estimatedMinutes : 30;
+    const eMin = t.endTime ? Math.max(sMin + 15, timeToMinutes(t.endTime)) : sMin + dur;
+    const projName = t.projectId ? projectMap.get(t.projectId) : undefined;
+    const subCount = store.subtasks.filter((s) => s.taskId === t.id && !s.deletedAt && s.done).length;
+    candidates.push({
+      kind: t.kind === 'appointment' ? 'event' : 'task',
+      entityKind: 'task',
+      entityId: t.id,
+      title: t.title,
+      startMin: sMin,
+      endMin: eMin,
+      startTime: t.startTime,
+      endTime: t.endTime ?? formatMinutesToHHMM(eMin),
+      categoryLabel: projName || (t.kind === 'appointment' ? (lang === 'fa' ? 'رویداد' : 'Event') : lang === 'fa' ? 'برنامه امروز' : 'Today'),
+      isAppointmentOrClass: t.kind === 'appointment',
+      hasPartialProgress: t.actualMinutes > 0 || subCount > 0,
+    });
+  }
+
+  const todayClasses = projectClassesForDateRange(store.classes, store.classExceptions, todayIsoStr, todayIsoStr).filter(
+    (c) => !c.cancelled
+  );
+  for (const cls of todayClasses) {
+    const sMin = timeToMinutes(cls.startTime);
+    const eMin = Math.max(sMin + 30, timeToMinutes(cls.endTime));
+    candidates.push({
+      kind: 'class',
+      entityKind: 'class',
+      entityId: cls.classId,
+      title: cls.title,
+      startMin: sMin,
+      endMin: eMin,
+      startTime: cls.startTime,
+      endTime: cls.endTime,
+      categoryLabel: cls.location || (lang === 'fa' ? 'کلاس' : 'Class'),
+      isAppointmentOrClass: true,
+      hasPartialProgress: false,
+    });
+  }
+
+  const medDoses = projectMedicationDosesForDate(store.medications, store.medicationLogs, todayIsoStr, todayIsoStr, nowHHMM).filter(
+    (d) => d.state === 'upcoming'
+  );
+  for (const dose of medDoses) {
+    const sMin = timeToMinutes(dose.scheduledTime);
+    candidates.push({
+      kind: 'medication',
+      entityKind: 'medication',
+      entityId: dose.medication.id,
+      title: dose.medication.dosage ? `${dose.medication.name} (${dose.medication.dosage})` : dose.medication.name,
+      startMin: sMin,
+      endMin: sMin + 15,
+      startTime: dose.scheduledTime,
+      endTime: null,
+      categoryLabel: lang === 'fa' ? 'یادآور دارو' : 'Medicine',
+      isAppointmentOrClass: true,
+      hasPartialProgress: false,
+    });
+  }
+
+  candidates.sort((a, b) => a.startMin - b.startMin);
+
+  // Ongoing or upcoming item
+  const activeOrUpcoming = candidates.find((c) => c.endMin > nowMin);
+  if (activeOrUpcoming) {
+    const isNow = activeOrUpcoming.startMin <= nowMin && activeOrUpcoming.endMin > nowMin;
+    const diff = activeOrUpcoming.startMin - nowMin;
+    const timeRange = activeOrUpcoming.endTime
+      ? `${activeOrUpcoming.startTime} – ${activeOrUpcoming.endTime}`
+      : activeOrUpcoming.startTime;
+    const subtitle = `${timeRange} · ${activeOrUpcoming.categoryLabel}`;
+
+    const actionKind: UpNextActionKind = activeOrUpcoming.isAppointmentOrClass
+      ? 'view_event'
+      : activeOrUpcoming.hasPartialProgress
+        ? 'continue'
+        : 'start_focus';
+    const actionLabel =
+      actionKind === 'view_event'
+        ? lang === 'fa' ? 'مشاهده رویداد' : 'View Event'
+        : actionKind === 'continue'
+          ? lang === 'fa' ? 'ادامه کار' : 'Continue'
+          : lang === 'fa' ? 'شروع تمرکز' : 'Start focus';
+
+    return {
+      kind: activeOrUpcoming.kind,
+      entityKind: activeOrUpcoming.entityKind,
+      entityId: activeOrUpcoming.entityId,
+      title: activeOrUpcoming.title,
+      subtitle,
+      badgeText: isNow ? (lang === 'fa' ? 'هم‌اکنون' : 'Now') : formatCountdownLabel(diff, lang),
+      actionKind,
+      actionLabel,
+      startTime: activeOrUpcoming.startTime,
+      endTime: activeOrUpcoming.endTime,
+      estimatedMinutes: Math.max(15, activeOrUpcoming.endMin - activeOrUpcoming.startMin),
+      categoryLabel: activeOrUpcoming.categoryLabel,
+      isUrgentOrNow: isNow || diff <= 30,
+    };
+  }
+
+  // Missed earlier timed task today -> prompt to reschedule
+  if (candidates.length > 0) {
+    const missed = candidates[candidates.length - 1];
+    return {
+      kind: missed.kind,
+      entityKind: missed.entityKind,
+      entityId: missed.entityId,
+      title: missed.title,
+      subtitle: `${missed.startTime}${missed.endTime ? ` – ${missed.endTime}` : ''} · ${missed.categoryLabel}`,
+      badgeText: lang === 'fa' ? 'زمان گذشته' : 'Earlier',
+      actionKind: 'reschedule',
+      actionLabel: lang === 'fa' ? 'زمان‌بندی مجدد' : 'Reschedule',
+      startTime: missed.startTime,
+      endTime: missed.endTime,
+      estimatedMinutes: Math.max(15, missed.endMin - missed.startMin),
+      categoryLabel: missed.categoryLabel,
+      isUrgentOrNow: true,
+    };
+  }
+
+  // Fallback to top pending unscheduled / untimed task for today
+  const untimedToday = sortTasksByMode(
+    store.tasks.filter(
+      (t) => !t.deletedAt && !t.archivedAt && t.status === 'pending' && t.scheduledDate === todayIsoStr
+    ),
+    'priority'
+  );
+  if (untimedToday.length > 0) {
+    const top = untimedToday[0];
+    const projName = top.projectId ? projectMap.get(top.projectId) : undefined;
+    const est = top.estimatedMinutes > 0 ? top.estimatedMinutes : 25;
+    return {
+      kind: 'task',
+      entityKind: 'task',
+      entityId: top.id,
+      title: top.title,
+      subtitle: projName
+        ? `${est} ${lang === 'fa' ? 'دقیقه' : 'min'} · ${projName}`
+        : `${est} ${lang === 'fa' ? 'دقیقه' : 'min'} · ${lang === 'fa' ? 'بدون ساعت مشخص' : 'Flexible today'}`,
+      badgeText: top.isMainThree ? (lang === 'fa' ? 'اولویت اصلی' : 'Priority') : (lang === 'fa' ? 'پیشنهاد' : 'Ready'),
+      actionKind: top.actualMinutes > 0 ? 'continue' : 'start_focus',
+      actionLabel: top.actualMinutes > 0 ? (lang === 'fa' ? 'ادامه کار' : 'Continue') : (lang === 'fa' ? 'شروع تمرکز' : 'Start focus'),
+      startTime: null,
+      endTime: null,
+      estimatedMinutes: est,
+      categoryLabel: projName || (lang === 'fa' ? 'امروز' : 'Today'),
+      isUrgentOrNow: false,
+    };
+  }
+
+  // No pending tasks today -> check inbox / backlog or open clean time-blocking suggestion
+  const inboxPending = store.tasks.find(
+    (t) => !t.deletedAt && !t.archivedAt && t.status === 'pending' && t.bucket === 'inbox'
+  );
+  if (inboxPending) {
+    return {
+      kind: 'suggestion',
+      entityKind: 'task',
+      entityId: inboxPending.id,
+      title: inboxPending.title,
+      subtitle: lang === 'fa' ? 'در صندوق ورودی منتظر زمان‌بندی است' : 'Waiting in Inbox · Ready to schedule',
+      badgeText: lang === 'fa' ? 'پیشنهاد' : 'Up next',
+      actionKind: 'schedule',
+      actionLabel: lang === 'fa' ? 'زمان‌بندی' : 'Schedule',
+      startTime: null,
+      endTime: null,
+      estimatedMinutes: inboxPending.estimatedMinutes || 30,
+      categoryLabel: lang === 'fa' ? 'صندوق ورودی' : 'Inbox',
+      isUrgentOrNow: false,
+    };
+  }
+
+  return {
+    kind: 'suggestion',
+    entityKind: 'task',
+    entityId: null,
+    title: lang === 'fa' ? 'برنامه امروز آزاد است' : 'Schedule your next focus block',
+    subtitle: lang === 'fa' ? 'یک کار یا جلسه به برنامه امروز اضافه کنید' : 'No upcoming timed events · Pick a priority',
+    badgeText: lang === 'fa' ? 'آزاد' : 'Open',
+    actionKind: 'schedule',
+    actionLabel: lang === 'fa' ? 'زمان‌بندی' : 'Schedule',
+    startTime: null,
+    endTime: null,
+    estimatedMinutes: 30,
+    categoryLabel: lang === 'fa' ? 'برنامه آزاد' : 'Open block',
+    isUrgentOrNow: false,
+  };
+}
+
+export interface CompactHourlySegment {
+  id: string;
+  kind: 'free' | 'busy';
+  entityKind?: 'task' | 'class' | 'medication';
+  entityId?: string;
+  title: string;
+  startMinutes: number;
+  endMinutes: number;
+  startPercent: number;
+  widthPercent: number;
+  done?: boolean;
+}
+
+export interface CompactHourlyWindow {
+  windowStartMinutes: number;
+  windowEndMinutes: number;
+  ticks: Array<{ minutes: number; label: string; percent: number }>;
+  segments: CompactHourlySegment[];
+  nowPercent: number | null;
+}
+
+export function buildTodayHourlyWindow(
+  store: DaylineStore,
+  todayIsoStr: string,
+  nowHHMM: string
+): CompactHourlyWindow {
+  const nowMin = timeToMinutes(nowHHMM);
+  const windowSpan = 120; // 2 hours (90–120m horizontal preview)
+
+  const rawBlocks: Array<{
+    id: string;
+    entityKind: 'task' | 'class' | 'medication';
+    entityId: string;
+    title: string;
+    startMin: number;
+    endMin: number;
+    done?: boolean;
+  }> = [];
+
+  for (const t of store.tasks) {
+    if (t.deletedAt || t.archivedAt || t.scheduledDate !== todayIsoStr || !t.startTime) continue;
+    const sMin = timeToMinutes(t.startTime);
+    const dur = t.estimatedMinutes > 0 ? t.estimatedMinutes : 30;
+    const eMin = t.endTime ? Math.max(sMin + 15, timeToMinutes(t.endTime)) : sMin + dur;
+    rawBlocks.push({
+      id: `tk-${t.id}`,
+      entityKind: 'task',
+      entityId: t.id,
+      title: t.title,
+      startMin: sMin,
+      endMin: eMin,
+      done: t.status === 'done',
+    });
+  }
+
+  const todayClasses = projectClassesForDateRange(store.classes, store.classExceptions, todayIsoStr, todayIsoStr).filter(
+    (c) => !c.cancelled
+  );
+  for (const cls of todayClasses) {
+    const sMin = timeToMinutes(cls.startTime);
+    const eMin = Math.max(sMin + 30, timeToMinutes(cls.endTime));
+    rawBlocks.push({
+      id: `cls-${cls.occurrenceId}`,
+      entityKind: 'class',
+      entityId: cls.classId,
+      title: cls.title,
+      startMin: sMin,
+      endMin: eMin,
+    });
+  }
+
+  const medDoses = projectMedicationDosesForDate(store.medications, store.medicationLogs, todayIsoStr, todayIsoStr, nowHHMM);
+  for (const dose of medDoses) {
+    const sMin = timeToMinutes(dose.scheduledTime);
+    rawBlocks.push({
+      id: `med-${dose.doseKey}`,
+      entityKind: 'medication',
+      entityId: dose.medication.id,
+      title: dose.medication.name,
+      startMin: sMin,
+      endMin: sMin + 20,
+      done: dose.state === 'taken',
+    });
+  }
+
+  rawBlocks.sort((a, b) => a.startMin - b.startMin);
+
+  // Align window start cleanly on a 30-min tick
+  let baseStart = Math.max(0, Math.min(22 * 60, Math.floor((nowMin - 30) / 30) * 30));
+  const hasBlockInCurrentWindow = rawBlocks.some((b) => b.endMin > baseStart && b.startMin < baseStart + windowSpan);
+  if (!hasBlockInCurrentWindow) {
+    const nextUpcoming = rawBlocks.find((b) => b.endMin > nowMin) ?? rawBlocks[0];
+    if (nextUpcoming) {
+      baseStart = Math.max(0, Math.min(22 * 60, Math.floor((nextUpcoming.startMin - 30) / 30) * 30));
+    }
+  }
+  const windowStartMinutes = baseStart;
+  const windowEndMinutes = Math.min(24 * 60, windowStartMinutes + windowSpan);
+  const actualSpan = Math.max(30, windowEndMinutes - windowStartMinutes);
+
+  const ticks: CompactHourlyWindow['ticks'] = [];
+  for (let m = windowStartMinutes; m <= windowEndMinutes; m += 30) {
+    ticks.push({
+      minutes: m,
+      label: formatMinutesToHHMM(m),
+      percent: ((m - windowStartMinutes) / actualSpan) * 100,
+    });
+  }
+
+  // Clamp & build non-overlapping horizontal segments inside [windowStartMinutes, windowEndMinutes]
+  const visible = rawBlocks
+    .filter((b) => b.endMin > windowStartMinutes && b.startMin < windowEndMinutes)
+    .map((b) => ({
+      ...b,
+      startMin: Math.max(windowStartMinutes, b.startMin),
+      endMin: Math.min(windowEndMinutes, b.endMin),
+    }))
+    .filter((b) => b.endMin > b.startMin);
+
+  const segments: CompactHourlySegment[] = [];
+  let cursor = windowStartMinutes;
+  for (const b of visible) {
+    if (b.startMin > cursor) {
+      const gapStart = cursor;
+      const gapEnd = b.startMin;
+      segments.push({
+        id: `free-${gapStart}-${gapEnd}`,
+        kind: 'free',
+        title: 'Free',
+        startMinutes: gapStart,
+        endMinutes: gapEnd,
+        startPercent: ((gapStart - windowStartMinutes) / actualSpan) * 100,
+        widthPercent: ((gapEnd - gapStart) / actualSpan) * 100,
+      });
+    }
+    const segStart = Math.max(cursor, b.startMin);
+    if (b.endMin > segStart) {
+      segments.push({
+        id: b.id,
+        kind: 'busy',
+        entityKind: b.entityKind,
+        entityId: b.entityId,
+        title: b.title,
+        startMinutes: segStart,
+        endMinutes: b.endMin,
+        startPercent: ((segStart - windowStartMinutes) / actualSpan) * 100,
+        widthPercent: ((b.endMin - segStart) / actualSpan) * 100,
+        done: b.done,
+      });
+      cursor = b.endMin;
+    }
+  }
+  if (cursor < windowEndMinutes) {
+    segments.push({
+      id: `free-${cursor}-${windowEndMinutes}`,
+      kind: 'free',
+      title: 'Free',
+      startMinutes: cursor,
+      endMinutes: windowEndMinutes,
+      startPercent: ((cursor - windowStartMinutes) / actualSpan) * 100,
+      widthPercent: ((windowEndMinutes - cursor) / actualSpan) * 100,
+    });
+  }
+
+  const nowPercent =
+    nowMin >= windowStartMinutes && nowMin <= windowEndMinutes
+      ? ((nowMin - windowStartMinutes) / actualSpan) * 100
+      : null;
+
+  return {
+    windowStartMinutes,
+    windowEndMinutes,
+    ticks,
+    segments,
+    nowPercent,
+  };
+}
+
 
 
 

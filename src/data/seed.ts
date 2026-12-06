@@ -1,7 +1,346 @@
 import { addDaysIso, todayIso } from '../core/calendar';
 import { DEFAULT_BUDGET_CATEGORIES, getMonthBoundsIso } from '../core/planner';
-import { DEFAULT_DASHBOARD_MODULES, DEFAULT_PLANNER_MODULES, type DaylineStore } from '../schema/dayline';
+import {
+  DEFAULT_DASHBOARD_MODULES,
+  DEFAULT_MORE_MODULES,
+  DEFAULT_PLANNER_MODULES,
+  type DaylineStore,
+} from '../schema/dayline';
 
+export function createEmptyWorkspaceStore(deviceId = 'dev-web-primary'): DaylineStore {
+  const today = todayIso();
+  const nowIso = new Date().toISOString();
+  const monthBounds = getMonthBoundsIso(today);
+
+  return {
+    schemaVersion: 2,
+    seq: 0,
+    deviceId,
+    lastSyncedAt: null,
+    preferences: {
+      language: 'en',
+      primaryCalendar: 'gregorian',
+      showDualDates: true,
+      digitStyle: 'latin',
+      firstDayOfWeek: 'monday',
+      dailyCapacityMinutes: 360,
+      dailyCapacityTasks: 7,
+      displayName: 'Dayline',
+      themeMode: 'system',
+      accentColor: '#193B60',
+      primaryColor: '#80B5EF',
+      lightAccentColor: '#193B60',
+      darkPrimaryColor: '#80B5EF',
+      darkAccentColor: '#FFFFFF',
+      appearancePresetId: 'signature_blue',
+      savedThemes: [],
+      showBrandCharacter: true,
+      interfaceAnimations: true,
+      favoriteModules: ['inbox', 'focus', 'finance'],
+      moreModules: DEFAULT_MORE_MODULES.map((m) => ({ ...m })),
+      densityMode: 'compact',
+      reduceDecorativeMotion: false,
+      onboardingCompleted: true,
+      appLockEnabled: false,
+      appLockPinHash: null,
+      notificationsReadIds: [],
+      swipeActionsEnabled: true,
+      swipeRightAction: 'complete',
+      swipeLeftAction: 'actions',
+      workStartHour: 6,
+      workEndHour: 23,
+      breakMinutesBetweenTasks: 10,
+      holidayRegion: 'global',
+      deadlineHorizonDays: 7,
+      defaultFocusWorkMinutes: 25,
+      defaultFocusBreakMinutes: 5,
+      reviewPromptEnabled: true,
+      googleCalendarAutoSync: false,
+      googleCalendarSelectedId: 'primary',
+      lastRolloverCheckedDate: today,
+      dashboardModules: DEFAULT_DASHBOARD_MODULES.map((m) => ({ ...m })),
+      plannerModules: DEFAULT_PLANNER_MODULES.map((m) => ({ ...m })),
+      viewPreferences: {
+        masterPlannerMode: 'tree',
+        masterPlannerPeriodLevel: 'monthly',
+        expandedPlanIds: [],
+        focusedPlanId: null,
+        calendarMode: 'month',
+        analyticsTab: 'overview',
+        analyticsPreset: 'this_month',
+        analyticsCustomStart: null,
+        analyticsCustomEnd: null,
+        completedVisibility: 'collapse_completed',
+        todaySortMode: 'priority',
+        inboxSortMode: 'priority',
+        projectSortMode: 'priority',
+      },
+      healthSettings: {
+        cycleTrackingEnabled: false,
+        averageCycleLengthDays: 28,
+        averagePeriodLengthDays: 5,
+        showCycleOnCalendar: true,
+        showCyclePredictions: true,
+        hideCycleDetailsPrivacy: false,
+        healthKitBridgeNoteSeen: false,
+      },
+      assistantDataAccess: {
+        tasks: true,
+        calendar: true,
+        projects: true,
+        goals: true,
+        habits: true,
+        focus: true,
+        analytics: true,
+        health: false,
+        finance: false,
+      },
+      assistantMemory: {
+        sleepTime: '23:30',
+        wakeTime: '07:30',
+        workHoursLabel: '09:00–17:30',
+        peakFocusWindow: 'morning',
+        restDays: [5],
+        shortTermGoals: [],
+        longTermGoals: [],
+        recurringConcerns: [],
+        notes: [],
+      },
+      assistantConversations: [],
+    },
+    lifeAreas: [],
+    projects: [],
+    tags: [],
+    plans: [],
+    tasks: [],
+    subtasks: [],
+    habits: [],
+    habitLogs: [],
+    recurrenceSeries: [],
+    recurrenceExceptions: [],
+    templates: [],
+    focusSessions: [],
+    activeFocusTimer: null,
+    reflections: [],
+    seasons: [],
+    seasonGoals: [],
+    classes: [],
+    classExceptions: [],
+    medications: [],
+    medicationLogs: [],
+    exerciseLogs: [],
+    menstrualCycles: [],
+    reusableLists: [],
+    moneySettings: {
+      currency: 'USD',
+      reportingCurrency: 'USD',
+      exchangeRates: {
+        USD: 1,
+        EUR: 0.92,
+        GBP: 0.79,
+        CAD: 1.38,
+        AED: 3.67,
+        TRY: 34.5,
+        TOMAN: 70000,
+        IRT: 70000,
+        IRR: 700000,
+      },
+      monthlyBudget: 0,
+      budgetStart: monthBounds.start,
+      budgetEnd: monthBounds.end,
+      categories: DEFAULT_BUDGET_CATEGORIES.map((c) => ({ ...c, monthlyLimit: 0 })),
+    },
+    financialAccounts: [],
+    subscriptions: [],
+    savingsGoals: [],
+    moneyEntries: [],
+    aiDrafts: [],
+    outbox: [],
+    conflicts: [],
+    devices: [
+      { id: deviceId, name: 'Current Web Browser', platform: 'web', lastSyncAt: nowIso },
+    ],
+  };
+}
+
+const SEED_LIFE_AREA_IDS = new Set(['area-career', 'area-health', 'area-finance']);
+const SEED_PROJECT_IDS = new Set(['proj-dayline', 'proj-wellness']);
+const SEED_TAG_IDS = new Set(['tag-deep', 'tag-design', 'tag-quick', 'tag-bills']);
+const SEED_PLAN_IDS = new Set(['plan-y1405', 'plan-m9', 'plan-w-cur']);
+const SEED_TASK_IDS = new Set([
+  'task-main-1',
+  'task-main-2',
+  'task-main-3',
+  'task-today-4',
+  'task-overdue-1',
+  'task-inbox-1',
+  'task-inbox-2',
+  'task-wontdo-1',
+]);
+const SEED_SUBTASK_IDS = new Set(['sub-1', 'sub-2', 'sub-3']);
+const SEED_HABIT_IDS = new Set(['hab-water', 'hab-read', 'hab-review']);
+const SEED_RECURRENCE_IDS = new Set(['rec-weekly-plan']);
+const SEED_TEMPLATE_IDS = new Set(['tpl-morning', 'tpl-weekly-review']);
+const SEED_FOCUS_IDS = new Set(['foc-1', 'foc-2']);
+const SEED_SEASON_IDS = new Set(['season-autumn-2026']);
+const SEED_SEASON_GOAL_IDS = new Set(['sg-1', 'sg-2']);
+const SEED_CLASS_IDS = new Set(['cls-design-systems']);
+const SEED_MED_IDS = new Set(['med-vitd']);
+const SEED_EXERCISE_IDS = new Set(['ex-walk-1']);
+const SEED_LIST_IDS = new Set(['list-travel', 'list-groceries']);
+const SEED_ACCOUNT_IDS = new Set(['acc-checking', 'acc-savings']);
+const SEED_SUBSCRIPTION_IDS = new Set(['sub-cloud']);
+const SEED_SAVINGS_GOAL_IDS = new Set(['sav-emergency']);
+const SEED_MONEY_ENTRY_IDS = new Set(['mon-1', 'mon-2', 'mon-3', 'mon-4', 'mon-5', 'mon-6', 'mon-7']);
+const SEED_REFLECTION_WINS = 'Completed dual calendar engine and passed all unit tests.';
+const SEED_SHORT_TERM_GOAL = 'Ship Dayline 2.0 cleanly';
+const SEED_LONG_TERM_GOAL = 'Build calm, sustainable daily consistency';
+
+function filterUntouchedSeed<T extends { id: string; version?: number }>(
+  items: T[],
+  seedIds: Set<string>,
+  onRemoved: () => void
+): T[] {
+  const next = items.filter((item) => !((item.version ?? 1) === 1 && seedIds.has(item.id)));
+  if (next.length !== items.length) onRemoved();
+  return next;
+}
+
+export function stripUntouchedSeedRecords(store: DaylineStore): { store: DaylineStore; changed: boolean } {
+  let changed = false;
+  const markChanged = () => {
+    changed = true;
+  };
+
+  const lifeAreas = filterUntouchedSeed(store.lifeAreas, SEED_LIFE_AREA_IDS, markChanged);
+  const projects = filterUntouchedSeed(store.projects, SEED_PROJECT_IDS, markChanged);
+  const tags = filterUntouchedSeed(store.tags, SEED_TAG_IDS, markChanged);
+  const plans = filterUntouchedSeed(store.plans, SEED_PLAN_IDS, markChanged);
+  const recurrenceSeries = filterUntouchedSeed(store.recurrenceSeries, SEED_RECURRENCE_IDS, markChanged);
+  const tasks = store.tasks.filter((t) => {
+    const isUntouchedSeedTask =
+      (t.version ?? 1) === 1 &&
+      (SEED_TASK_IDS.has(t.id) || (t.seriesId === 'rec-weekly-plan' && t.title === 'Weekly review & Inbox zero'));
+    if (isUntouchedSeedTask) {
+      markChanged();
+      return false;
+    }
+    return true;
+  });
+  const subtasks = filterUntouchedSeed(store.subtasks, SEED_SUBTASK_IDS, markChanged);
+  const habits = filterUntouchedSeed(store.habits, SEED_HABIT_IDS, markChanged);
+  const habitLogs = store.habitLogs.filter((l) => {
+    const isUntouchedSeedLog =
+      (l.version ?? 1) === 1 &&
+      (l.id.startsWith('hlog-hab-water-') || l.id.startsWith('hlog-hab-read-') || l.id.startsWith('hlog-hab-review-'));
+    if (isUntouchedSeedLog) {
+      markChanged();
+      return false;
+    }
+    return true;
+  });
+  const templates = filterUntouchedSeed(store.templates, SEED_TEMPLATE_IDS, markChanged);
+  const focusSessions = filterUntouchedSeed(store.focusSessions, SEED_FOCUS_IDS, markChanged);
+  const reflections = store.reflections.filter((r) => {
+    const isUntouchedSeedReflection =
+      (r.version ?? 1) === 1 &&
+      r.id.startsWith('ref-') &&
+      r.wins === SEED_REFLECTION_WINS &&
+      r.mood === 'Calm & Focused';
+    if (isUntouchedSeedReflection) {
+      markChanged();
+      return false;
+    }
+    return true;
+  });
+  const seasons = filterUntouchedSeed(store.seasons, SEED_SEASON_IDS, markChanged);
+  const seasonGoals = filterUntouchedSeed(store.seasonGoals, SEED_SEASON_GOAL_IDS, markChanged);
+  const classes = filterUntouchedSeed(store.classes, SEED_CLASS_IDS, markChanged);
+  const medications = filterUntouchedSeed(store.medications, SEED_MED_IDS, markChanged);
+  const exerciseLogs = filterUntouchedSeed(store.exerciseLogs, SEED_EXERCISE_IDS, markChanged);
+  const reusableLists = filterUntouchedSeed(store.reusableLists, SEED_LIST_IDS, markChanged);
+  const financialAccounts = filterUntouchedSeed(store.financialAccounts, SEED_ACCOUNT_IDS, markChanged);
+  const subscriptions = filterUntouchedSeed(store.subscriptions, SEED_SUBSCRIPTION_IDS, markChanged);
+  const savingsGoals = filterUntouchedSeed(store.savingsGoals, SEED_SAVINGS_GOAL_IDS, markChanged);
+  const moneyEntries = filterUntouchedSeed(store.moneyEntries, SEED_MONEY_ENTRY_IDS, markChanged);
+
+  const memory = store.preferences.assistantMemory;
+  const cleanShort = (memory.shortTermGoals ?? []).filter((g) => g !== SEED_SHORT_TERM_GOAL);
+  const cleanLong = (memory.longTermGoals ?? []).filter((g) => g !== SEED_LONG_TERM_GOAL);
+  if (cleanShort.length !== (memory.shortTermGoals ?? []).length || cleanLong.length !== (memory.longTermGoals ?? []).length) {
+    changed = true;
+  }
+
+  let nextMoneySettings = store.moneySettings;
+  if (
+    moneyEntries.length === 0 &&
+    financialAccounts.length === 0 &&
+    subscriptions.length === 0 &&
+    savingsGoals.length === 0
+  ) {
+    let budgetChanged = false;
+    const nextBudget = nextMoneySettings.monthlyBudget === 4500 ? (budgetChanged = true, 0) : nextMoneySettings.monthlyBudget;
+    const nextCategories = (nextMoneySettings.categories ?? []).map((cat) => {
+      if ((cat.name === 'Housing' && cat.monthlyLimit === 2000) || (cat.name === 'Groceries' && cat.monthlyLimit === 600)) {
+        budgetChanged = true;
+        return { ...cat, monthlyLimit: 0 };
+      }
+      return cat;
+    });
+    if (budgetChanged) {
+      changed = true;
+      nextMoneySettings = {
+        ...nextMoneySettings,
+        monthlyBudget: nextBudget,
+        categories: nextCategories,
+      };
+    }
+  }
+
+  const nextPreferences = {
+    ...store.preferences,
+    assistantMemory: {
+      ...memory,
+      shortTermGoals: cleanShort,
+      longTermGoals: cleanLong,
+    },
+  };
+
+  if (!changed) return { store, changed: false };
+
+  return {
+    changed: true,
+    store: {
+      ...store,
+      lifeAreas,
+      projects,
+      tags,
+      plans,
+      recurrenceSeries,
+      tasks,
+      subtasks,
+      habits,
+      habitLogs,
+      templates,
+      focusSessions,
+      reflections,
+      seasons,
+      seasonGoals,
+      classes,
+      medications,
+      exerciseLogs,
+      reusableLists,
+      financialAccounts,
+      subscriptions,
+      savingsGoals,
+      moneyEntries,
+      moneySettings: nextMoneySettings,
+      preferences: nextPreferences,
+    },
+  };
+}
+
+// Test fixture store (used strictly by core unit tests)
 export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineStore {
   const today = todayIso();
   const yesterday = addDaysIso(today, -1);
@@ -30,6 +369,16 @@ export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineSto
       displayName: 'Dayline Personal',
       themeMode: 'system',
       accentColor: '#193B60',
+      primaryColor: '#80B5EF',
+      lightAccentColor: '#193B60',
+      darkPrimaryColor: '#80B5EF',
+      darkAccentColor: '#FFFFFF',
+      appearancePresetId: 'signature_blue',
+      savedThemes: [],
+      showBrandCharacter: true,
+      interfaceAnimations: true,
+      favoriteModules: ['inbox', 'focus', 'finance'],
+      moreModules: DEFAULT_MORE_MODULES.map((m) => ({ ...m })),
       densityMode: 'compact',
       reduceDecorativeMotion: false,
       onboardingCompleted: true,
@@ -62,7 +411,7 @@ export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineSto
         analyticsPreset: 'this_month',
         analyticsCustomStart: null,
         analyticsCustomEnd: null,
-        completedVisibility: 'show_all',
+        completedVisibility: 'collapse_completed',
         todaySortMode: 'priority',
         inboxSortMode: 'priority',
         projectSortMode: 'priority',

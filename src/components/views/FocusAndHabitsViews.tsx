@@ -217,7 +217,7 @@ export const FocusView: React.FC = () => {
             <button
               type="button"
               onClick={handleStart}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-6 py-2.5 text-sm font-medium text-white hover:bg-[var(--dl-primary-hover)] min-h-[44px]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-6 py-2.5 text-sm font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[44px]"
             >
               <Play className="w-4 h-4" />
               {t.startBtn}
@@ -226,7 +226,7 @@ export const FocusView: React.FC = () => {
             <button
               type="button"
               onClick={pauseFocusTimer}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-5 py-2.5 text-sm font-medium text-white hover:bg-[var(--dl-primary-hover)] min-h-[44px]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-5 py-2.5 text-sm font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[44px]"
             >
               <Pause className="w-4 h-4" />
               {t.pauseBtn}
@@ -235,7 +235,7 @@ export const FocusView: React.FC = () => {
             <button
               type="button"
               onClick={resumeFocusTimer}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-5 py-2.5 text-sm font-medium text-white hover:bg-[var(--dl-primary-hover)] min-h-[44px]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-5 py-2.5 text-sm font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[44px]"
             >
               <Play className="w-4 h-4" />
               {t.resumeBtn}
@@ -430,7 +430,7 @@ export const HabitsView: React.FC = () => {
           )}
           <button
             type="submit"
-            className={`${habitType !== 'boolean' ? 'sm:col-span-1' : 'sm:col-span-4'} rounded-lg bg-[var(--dl-primary)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)]`}
+            className={`${habitType !== 'boolean' ? 'sm:col-span-1' : 'sm:col-span-4'} rounded-lg bg-[var(--dl-accent)] px-4 py-2 text-xs font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]`}
           >
             {t.addBtn}
           </button>
@@ -449,7 +449,7 @@ export const HabitsView: React.FC = () => {
                 }
                 className={`rounded-md px-2 py-0.5 font-medium ${
                   active
-                    ? 'bg-[var(--dl-primary)] text-white'
+                    ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]'
                     : 'border border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink-muted)]'
                 }`}
               >
@@ -524,7 +524,7 @@ export const HabitsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => logHabitNumericValue(h.id, today, stats.todayValue + 5)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary)] px-2.5 py-1.5 text-xs font-medium text-white"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-accent)] px-2.5 py-1.5 text-xs font-medium text-[var(--dl-accent-ink)]"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       {formatDigits(5, digits)}m
@@ -546,7 +546,7 @@ export const HabitsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => logHabitNumericValue(h.id, today, stats.todayValue + 1)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary)] px-2.5 py-1.5 text-xs font-medium text-white"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-accent)] px-2.5 py-1.5 text-xs font-medium text-[var(--dl-accent-ink)]"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       {formatDigits(1, digits)}

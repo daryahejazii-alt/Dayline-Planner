@@ -186,6 +186,10 @@ export function buildPermittedAssistantContext(
     const overdue = activeTasks.filter((t) => isTaskOverdue(t, todayIsoStr));
     ctx.tasks = {
       todayCount: todayTasks.length,
+      protectedIds: activeTasks
+        .filter((t) => t.protected || t.status !== 'pending' || t.kind === 'appointment' || t.isHardDeadline)
+        .slice(0, 60)
+        .map((t) => t.id),
       todayPending: todayTasks
         .filter((t) => t.status === 'pending')
         .slice(0, 18)
@@ -197,6 +201,7 @@ export function buildPermittedAssistantContext(
           startTime: t.startTime,
           estimatedMinutes: t.estimatedMinutes,
           deadline: t.deadline,
+          protected: Boolean(t.protected || t.kind === 'appointment' || t.isHardDeadline),
         })),
       overdueCount: overdue.length,
       inboxCount: activeTasks.filter((t) => t.bucket === 'inbox' && t.status === 'pending').length,

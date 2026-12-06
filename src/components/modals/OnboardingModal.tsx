@@ -39,14 +39,15 @@ export const OnboardingModal: React.FC = () => {
   const isFa = language === 'fa';
 
   const moduleLabels: Record<string, { en: string; fa: string }> = {
+    up_next: { en: 'Up Next Focus Card', fa: 'کارت برنامه بعدی' },
     overview: { en: 'Progress & Workload', fa: 'پیشرفت و بار کاری' },
-    priorities: { en: 'Top 3 Priorities', fa: '۳ اولویت اصلی' },
-    tasks: { en: 'Today Tasks', fa: 'کارهای امروز' },
-    hourly_preview: { en: 'Hourly Preview', fa: 'پیش‌نمایش ساعتی' },
+    tasks: { en: 'My Tasks & Pinned Priorities', fa: 'کارهای من و اولویت‌های سنجاق‌شده' },
+    deadlines: { en: 'Deadlines', fa: 'ددلاین‌ها' },
+    hourly_preview: { en: 'Hourly Schedule Strip', fa: 'نوار برنامه ساعتی' },
     habits: { en: "Today's Habits", fa: 'عادت‌های امروز' },
-    deadlines: { en: 'Upcoming Deadlines', fa: 'ددلاین‌های پیش‌رو' },
-    classes: { en: 'Today Classes', fa: 'کلاس‌های امروز' },
-    health_meds: { en: 'Health & Medicine', fa: 'سلامت و داروها' },
+    classes: { en: 'Classes', fa: 'کلاس‌ها' },
+    health_meds: { en: 'Health & Meds', fa: 'سلامت و داروها' },
+    money: { en: 'Money Overview', fa: 'نمای مالی' },
   };
 
   const handleSkip = () => {
@@ -280,7 +281,7 @@ export const OnboardingModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setStep((s) => s + 1)}
-                className="inline-flex items-center gap-1 rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)]"
+                className="inline-flex items-center gap-1 rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
               >
                 {isFa ? 'بعدی' : 'Next'}
                 <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
@@ -289,7 +290,7 @@ export const OnboardingModal: React.FC = () => {
               <button
                 type="button"
                 onClick={handleFinish}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
               >
                 <Check className="w-3.5 h-3.5" />
                 {isFa ? 'ذخیره و شروع' : 'Save Preferences'}

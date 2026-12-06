@@ -559,7 +559,7 @@ export const QuickAddModal: React.FC = () => {
               aria-expanded={moreOpen}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap ${
                 isMoreSelected || moreOpen
-                  ? 'bg-[var(--dl-primary)] text-white'
+                  ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]'
                   : 'text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
               }`}
             >
@@ -605,7 +605,7 @@ export const QuickAddModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={applyQuickCaptureFields}
-                    className="rounded-lg bg-[var(--dl-primary)] px-2.5 py-1 text-[11px] font-semibold text-white"
+                    className="rounded-lg bg-[var(--dl-accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--dl-accent-ink)]"
                   >
                     {t.quickCaptureApply}
                   </button>
@@ -1120,7 +1120,7 @@ export const QuickAddModal: React.FC = () => {
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-[var(--dl-primary)] px-5 py-2 text-sm font-semibold text-white hover:bg-[var(--dl-primary-hover)] min-h-[42px]"
+                className="rounded-xl bg-[var(--dl-accent)] px-5 py-2 text-sm font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[42px]"
               >
                 {isFa ? 'ثبت' : 'Save'}
               </button>
@@ -1714,7 +1714,7 @@ export const AIPlannerModal: React.FC = () => {
               type="button"
               disabled={busy || transcribing}
               onClick={() => void handleGeneratePlan()}
-              className="inline-flex items-center gap-2 rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)] disabled:opacity-60 min-h-[40px]"
+              className="inline-flex items-center gap-2 rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] disabled:opacity-60 min-h-[40px]"
             >
               <Sparkles className="w-4 h-4" />
               {busy ? t.aiGenerating : t.aiGenerateBtn}
@@ -1737,7 +1737,7 @@ export const AIPlannerModal: React.FC = () => {
             <button
               type="button"
               onClick={handleImportChatGptJson}
-              className="rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)]"
+              className="rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
             >
               {t.aiPreviewJsonBtn}
             </button>

@@ -118,7 +118,7 @@ export const DualDatePicker: React.FC<DualDatePickerProps> = ({
                   }}
                   className={`h-8 rounded-lg text-xs tabular-nums transition-colors ${
                     selected
-                      ? 'bg-[var(--dl-primary)] text-white font-semibold'
+                      ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] font-semibold'
                       : isTodayCell
                         ? 'border border-[var(--dl-primary)] text-[var(--dl-primary-text)] font-semibold'
                         : cell.inCurrentMonth

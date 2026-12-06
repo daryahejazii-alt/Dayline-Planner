@@ -1,6 +1,18 @@
 import { Hono, type Context } from 'hono';
-import { GoogleGenAI, Type } from '@google/genai';
 import { z } from 'zod';
+import {
+  AI_CHAT_RESPONSE_SCHEMA,
+  AI_PLAN_RESPONSE_SCHEMA,
+  AIPlanRequestSchema,
+  AITranscribeRequestSchema,
+  ThinkingLevel,
+  buildProtectedTaskIds,
+  callGeminiWithRetry,
+  createGeminiClient,
+  mapGeminiError,
+  normalizeChatRequest,
+  sanitizeDraftItems,
+} from './ai/gemini';
 import { DaylineStoreSchema, OutboxMutationSchema } from '../src/schema/dayline';
 import { computeSha256Checksum } from '../src/core/syncEngine';
 import { wrapCloudflareD1 } from './db/d1Adapter';
@@ -160,45 +172,6 @@ const BackupCreateSchema = z.object({
   store: DaylineStoreSchema,
 });
 
-const AIPlanRequestSchema = z.object({
-  todayIso: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  capacityMinutes: z.number().int().min(30).max(960),
-  energyLevel: z.number().int().min(1).max(5).default(3),
-  goalPrompt: z.string().max(1500).optional(),
-  language: z.enum(['en', 'fa']).default('en'),
-  protectedBlocks: z
-    .array(
-      z.object({
-        label: z.string(),
-        startTime: z.string(),
-        endTime: z.string(),
-        domain: z.string().optional(),
-      })
-    )
-    .optional(),
-  tasks: z.array(
-    z.object({
-      id: z.string(),
-      title: z.string(),
-      scheduledDate: z.string().nullable(),
-      deadline: z.string().nullable(),
-      estimatedMinutes: z.number(),
-      priority: z.string(),
-      status: z.string(),
-      protected: z.boolean(),
-      kind: z.string().optional(),
-      isHardDeadline: z.boolean().optional(),
-    })
-  ),
-});
-
-const AITranscribeRequestSchema = z.object({
-  audioBase64: z.string().min(10).max(15_000_000),
-  mimeType: z.string().min(3).max(80).default('audio/webm'),
-  languageHint: z.enum(['en', 'fa', 'auto']).optional(),
-  language: z.enum(['en', 'fa', 'auto']).optional(),
-});
-
 export function createDaylineApp() {
   const app = new Hono<{ Bindings: WorkerEnv; Variables: HonoVariables }>();
 
@@ -254,12 +227,27 @@ export function createDaylineApp() {
     return auth;
   };
 
+  const resolveAiActor = (
+    c: Context<{ Bindings: WorkerEnv; Variables: HonoVariables }>
+  ): { userId: string | null; rateKey: string } | Response => {
+    if (!passesCsrfCheck(c.req.raw, c.env.ALLOWED_ORIGINS)) {
+      return c.json({ error: 'CSRF check failed for AI request.' }, 403);
+    }
+    const auth = c.get('auth');
+    if (auth) {
+      return { userId: auth.userId, rateKey: auth.userId };
+    }
+    const clientIp = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? 'guest';
+    return { userId: null, rateKey: `guest:${clientIp}` };
+  };
+
   // ---------- Health ----------
   app.get('/api/health', (c) => {
     return c.json({
       status: 'ok',
       runtime: c.env.USER_HUB ? 'cloudflare-workers' : 'node-sqlite',
       env: c.env.APP_ENV ?? 'development',
+      aiConfigured: Boolean(c.env.GEMINI_API_KEY?.trim()),
     });
   });
 
@@ -854,12 +842,12 @@ export function createDaylineApp() {
     return c.json({ backups });
   });
 
-  // ---------- Authenticated Server-Authoritative AI Planner & Voice ----------
+  // ---------- Server-Side AI Planner, Assistant Chat & Voice ----------
   app.post('/api/ai/transcribe', async (c) => {
-    const authOrResp = await requireAuth(c);
-    if (authOrResp instanceof Response) return authOrResp;
+    const actorOrResp = resolveAiActor(c);
+    if (actorOrResp instanceof Response) return actorOrResp;
 
-    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `ai-stt:${authOrResp.userId}`, 30, 60);
+    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `ai-stt:${actorOrResp.rateKey}`, 30, 60);
     if (!rl.allowed) {
       return c.json({ error: 'Rate limit exceeded for voice transcription.' }, 429);
     }
@@ -871,32 +859,26 @@ export function createDaylineApp() {
     }
 
     const languageHint = parsed.data.languageHint ?? parsed.data.language ?? 'auto';
-    const apiKey = c.env.GEMINI_API_KEY;
+    const isFa = languageHint === 'fa';
+    const apiKey = c.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
       return c.json(
         {
-          error:
-            languageHint === 'fa'
-              ? 'کلید سرویس هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است.'
-              : 'GEMINI_API_KEY is not configured on the server.',
+          error: isFa
+            ? 'کلید سرویس هوش مصنوعی (GEMINI_API_KEY) در Settings > Secrets تنظیم نشده است.'
+            : 'GEMINI_API_KEY is not configured. Add it in Settings > Secrets.',
         },
         503
       );
     }
 
-    const gatewayUrl = c.env.AI_GATEWAY_BASE_URL && isSafeHttpUrl(c.env.AI_GATEWAY_BASE_URL)
-      ? c.env.AI_GATEWAY_BASE_URL
-      : undefined;
+    const gatewayUrl =
+      c.env.AI_GATEWAY_BASE_URL && isSafeHttpUrl(c.env.AI_GATEWAY_BASE_URL)
+        ? c.env.AI_GATEWAY_BASE_URL
+        : undefined;
 
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          ...(gatewayUrl ? { baseUrl: gatewayUrl } : {}),
-          headers: { 'User-Agent': 'aistudio-build' },
-        },
-      });
-
+      const ai = (c.env.AI_CLIENT_FACTORY ?? createGeminiClient)(apiKey, gatewayUrl);
       const prompt =
         languageHint === 'fa'
           ? 'این فایل صوتی را دقیقاً به فارسی (یا اگر انگلیسی است به انگلیسی) بدون اضافه کردن توضیح اضافه رونویسی کن.'
@@ -904,32 +886,34 @@ export function createDaylineApp() {
             ? 'Transcribe this spoken planning instruction verbatim in English or Persian as spoken. Return only the transcript.'
             : 'Transcribe this audio accurately in its spoken language (Persian/Farsi or English). Return only the spoken text without commentary.';
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: [
-          { text: prompt },
-          {
-            inlineData: {
-              mimeType: parsed.data.mimeType,
-              data: parsed.data.audioBase64,
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: [
+            { text: prompt },
+            {
+              inlineData: {
+                mimeType: parsed.data.mimeType,
+                data: parsed.data.audioBase64,
+              },
             },
-          },
-        ],
-      });
+          ],
+        })
+      );
 
       const transcript = (response.text ?? '').trim();
       return c.json({ transcript, text: transcript });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Transcription failed';
-      return c.json({ error: msg }, 502);
+      const mapped = mapGeminiError(err, isFa);
+      return c.json({ error: mapped.error }, mapped.status as 400 | 403 | 404 | 429 | 502);
     }
   });
 
   app.post('/api/ai/plan', async (c) => {
-    const authOrResp = await requireAuth(c);
-    if (authOrResp instanceof Response) return authOrResp;
+    const actorOrResp = resolveAiActor(c);
+    if (actorOrResp instanceof Response) return actorOrResp;
 
-    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `ai-plan:${authOrResp.userId}`, 20, 60);
+    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `ai-plan:${actorOrResp.rateKey}`, 20, 60);
     if (!rl.allowed) {
       return c.json({ error: 'Rate limit exceeded for AI planning.' }, 429);
     }
@@ -944,41 +928,32 @@ export function createDaylineApp() {
     const promptHasPersian = Boolean(goalPrompt && /[\u0600-\u06FF]/.test(goalPrompt));
     const isFa = language === 'fa' || promptHasPersian;
 
-    const apiKey = c.env.GEMINI_API_KEY;
+    const apiKey = c.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
       return c.json(
         {
           error: isFa
-            ? 'کلید سرویس هوش مصنوعی (GEMINI_API_KEY) روی سرور پیکربندی نشده است. می‌توانید از ورود JSON دستی ChatGPT استفاده کنید.'
-            : 'AI service key (GEMINI_API_KEY) is not configured on the server. You can use manual ChatGPT JSON import instead.',
+            ? 'کلید سرویس هوش مصنوعی (GEMINI_API_KEY) در بخش Settings > Secrets تنظیم نشده است.'
+            : 'AI service key (GEMINI_API_KEY) is not configured. Please add it in Settings > Secrets.',
         },
         503
       );
     }
 
-    // Server-authoritative lock guard: union DB protected/finished task IDs with client list
-    const dbProtectedIds = await getProtectedAndDoneTaskIds(c.get('db'), authOrResp.userId);
-    const protectedIds = new Set<string>(dbProtectedIds);
-    for (const t of tasks) {
-      if (t.protected || t.status !== 'pending' || t.kind === 'appointment' || t.isHardDeadline) {
-        protectedIds.add(t.id);
-      }
-    }
+    const dbProtectedIds = actorOrResp.userId
+      ? await getProtectedAndDoneTaskIds(c.get('db'), actorOrResp.userId)
+      : [];
+    const protectedIds = buildProtectedTaskIds(dbProtectedIds, tasks);
     const editablePendingTasks = tasks.filter((t) => t.status === 'pending' && !protectedIds.has(t.id));
     const immutableSummary = (protectedBlocks ?? []).slice(0, 20);
 
-    const gatewayUrl = c.env.AI_GATEWAY_BASE_URL && isSafeHttpUrl(c.env.AI_GATEWAY_BASE_URL)
-      ? c.env.AI_GATEWAY_BASE_URL
-      : undefined;
+    const gatewayUrl =
+      c.env.AI_GATEWAY_BASE_URL && isSafeHttpUrl(c.env.AI_GATEWAY_BASE_URL)
+        ? c.env.AI_GATEWAY_BASE_URL
+        : undefined;
 
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          ...(gatewayUrl ? { baseUrl: gatewayUrl } : {}),
-          headers: { 'User-Agent': 'aistudio-build' },
-        },
-      });
+      const ai = (c.env.AI_CLIENT_FACTORY ?? createGeminiClient)(apiKey, gatewayUrl);
 
       const prompt = isFa
         ? `
@@ -988,7 +963,7 @@ export function createDaylineApp() {
 سطح انرژی کاربر (۱ تا ۵): ${energyLevel}
 درخواست کاربر: ${goalPrompt || 'چیدمان بهینه کارهای امروز و پیشنهاد کارهای کمکی برای پیشبرد اهداف'}
 
-بازه های غیرقابل تغییر (کلاس‌ها، داروها، قرارها و کارهای قفل‌شده - هرگز روی این ساعت‌ها زمان‌بندی نکنید):
+بازه‌های غیرقابل تغییر (کلاس‌ها، داروها، قرارها و کارهای قفل‌شده - هرگز روی این ساعت‌ها زمان‌بندی نکنید):
 ${JSON.stringify(immutableSummary, null, 2)}
 
 فهرست کارهای در انتظار قابل زمان‌بندی (فقط همین موارد را زمان‌بندی کنید؛ کارهای قفل‌شده در فهرست نیستند):
@@ -1018,67 +993,21 @@ Provide 2 to 5 concrete suggestions:
 All suggestions are drafts only and require explicit user approval.
         `.trim();
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              summary: {
-                type: Type.STRING,
-                description: isFa
-                  ? 'خلاصه ۱ تا ۲ جمله‌ای از استراتژی پیشنهادی امروز به فارسی'
-                  : '1-2 sentence summary of today recommended strategy in English',
-              },
-              items: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    action: { type: Type.STRING, enum: ['create_task', 'schedule_task', 'create_subtask'] },
-                    targetTaskId: { type: Type.STRING },
-                    title: { type: Type.STRING },
-                    scheduledDate: { type: Type.STRING },
-                    startTime: { type: Type.STRING },
-                    endTime: { type: Type.STRING },
-                    estimatedMinutes: { type: Type.INTEGER },
-                    priority: { type: Type.STRING, enum: ['none', 'low', 'medium', 'high', 'urgent'] },
-                    reason: { type: Type.STRING },
-                  },
-                  required: ['action', 'title', 'reason'],
-                },
-              },
-            },
-            required: ['summary', 'items'],
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: AI_PLAN_RESPONSE_SCHEMA,
           },
-        },
-      });
+        })
+      );
 
       const rawText = (response.text ?? '{}').trim();
       const json = JSON.parse(rawText) as { summary?: string; items?: Array<Record<string, unknown>> };
-
-      const safeItems = (json.items ?? [])
-        .filter((item) => !item.targetTaskId || !protectedIds.has(String(item.targetTaskId)))
-        .map((item, idx) => ({
-          id: `ai-item-${Date.now()}-${idx}`,
-          action: item.action === 'schedule_task' || item.action === 'create_subtask' ? item.action : 'create_task',
-          targetTaskId: typeof item.targetTaskId === 'string' && item.targetTaskId ? item.targetTaskId : undefined,
-          title: String(item.title || (isFa ? 'پیشنهاد برنامه‌ریزی' : 'Planning suggestion')),
-          scheduledDate: typeof item.scheduledDate === 'string' ? item.scheduledDate : todayIso,
-          startTime: typeof item.startTime === 'string' ? item.startTime : undefined,
-          endTime: typeof item.endTime === 'string' ? item.endTime : undefined,
-          estimatedMinutes:
-            typeof item.estimatedMinutes === 'number'
-              ? Math.max(5, Math.min(480, Math.round(item.estimatedMinutes)))
-              : 30,
-          priority: ['none', 'low', 'medium', 'high', 'urgent'].includes(String(item.priority)) ? item.priority : 'medium',
-          reason: String(
-            item.reason || (isFa ? 'پیشنهاد بر اساس اولویت و ظرفیت روزانه' : 'Suggested based on priority and daily capacity')
-          ),
-          itemStatus: 'pending' as const,
-        }));
+      const safeItems = sanitizeDraftItems(json.items, protectedIds, todayIso, isFa);
 
       const draft = {
         id: `draft-${Date.now()}`,
@@ -1088,90 +1017,133 @@ All suggestions are drafts only and require explicit user approval.
         items: safeItems,
       };
 
-      await saveAIDraftInDb(c.get('db'), authOrResp.userId, draft);
+      if (actorOrResp.userId) {
+        await saveAIDraftInDb(c.get('db'), actorOrResp.userId, draft);
+      }
       return c.json(draft);
     } catch (err) {
-      const message = err instanceof Error ? err.message : isFa ? 'خطا در ارتباط با مدل هوش مصنوعی' : 'AI model request failed';
-      return c.json({ error: message }, 502);
+      const mapped = mapGeminiError(err, isFa);
+      return c.json({ error: mapped.error }, mapped.status as 400 | 403 | 404 | 429 | 502);
     }
   });
 
   app.post('/api/ai/chat', async (c) => {
-    const authOrResp = await requireAuth(c);
-    if (authOrResp instanceof Response) return authOrResp;
+    const actorOrResp = resolveAiActor(c);
+    if (actorOrResp instanceof Response) return actorOrResp;
 
-    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `ai-chat:${authOrResp.userId}`, 30, 60);
+    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `ai-chat:${actorOrResp.rateKey}`, 30, 60);
     if (!rl.allowed) {
       return c.json({ error: 'Rate limit exceeded for Assistant.' }, 429);
     }
 
     const body = await c.req.json().catch(() => null);
-    const chatSchema = z.object({
-      message: z.string().min(1).max(2500),
-      language: z.enum(['en', 'fa']).default('en'),
-      contextSummary: z.string().max(8000).default(''),
-      history: z
-        .array(
-          z.object({
-            role: z.enum(['user', 'assistant']),
-            content: z.string().max(2500),
-          })
-        )
-        .max(12)
-        .optional(),
-    });
-    const parsed = chatSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid chat payload.' }, 400);
+    const normalized = normalizeChatRequest(body);
+    if (!normalized.ok) {
+      return c.json({ error: normalized.error }, 400);
     }
 
-    const apiKey = c.env.GEMINI_API_KEY;
+    const { message, language, contextSummary, history, protectedTaskIds } = normalized.data;
+    const isFa = language === 'fa' || /[\u0600-\u06FF]/.test(message);
+
+    const apiKey = c.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
-      return c.json({ error: 'GEMINI_API_KEY is not configured on the server.' }, 503);
+      return c.json(
+        {
+          error: isFa
+            ? 'کلید سرویس هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است. لطفاً کلید را در بخش Settings > Secrets وارد کنید.'
+            : 'GEMINI_API_KEY is not configured on the server. Please check Settings > Secrets.',
+        },
+        503
+      );
     }
 
-    const isFa = parsed.data.language === 'fa' || /[\u0600-\u06FF]/.test(parsed.data.message);
-    const gatewayUrl = c.env.AI_GATEWAY_BASE_URL && isSafeHttpUrl(c.env.AI_GATEWAY_BASE_URL)
-      ? c.env.AI_GATEWAY_BASE_URL
-      : undefined;
+    const gatewayUrl =
+      c.env.AI_GATEWAY_BASE_URL && isSafeHttpUrl(c.env.AI_GATEWAY_BASE_URL)
+        ? c.env.AI_GATEWAY_BASE_URL
+        : undefined;
 
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          ...(gatewayUrl ? { baseUrl: gatewayUrl } : {}),
-          headers: { 'User-Agent': 'aistudio-build' },
-        },
-      });
+      const ai = (c.env.AI_CLIENT_FACTORY ?? createGeminiClient)(apiKey, gatewayUrl);
+
+      const dbProtectedIds = actorOrResp.userId
+        ? await getProtectedAndDoneTaskIds(c.get('db'), actorOrResp.userId)
+        : [];
+      const mergedProtectedIds = new Set<string>([...dbProtectedIds, ...protectedTaskIds]);
 
       const systemInstruction = isFa
-        ? 'شما دستیار هوشمند Dayline هستید: آرام، عملی، غیردستوری و دقیق. تنها بر اساس داده‌های مجاز ارائه‌شده پاسخ دهید، هرگز ادعای تغییر خودکار داده‌های قفل‌شده نداشته باشید و پیشنهادهای قابل اجرا را روشن و کوتاه بنویسید.'
-        : 'You are the Dayline personal planning assistant: calm, concise, non-judgmental, and practical. Base answers strictly on the permitted workspace context provided, respect protected/fixed items, and give actionable suggestions.';
+        ? 'شما دستیار هوشمند Dayline هستید: آرام، عملی، غیردستوری و دقیق. تنها بر اساس داده‌های مجاز ارائه‌شده پاسخ دهید، هرگز ادعای تغییر خودکار داده‌های قفل‌شده نداشته باشید. اگر کاربر درخواست برنامه‌ریزی، زمان‌بندی، اولویت‌بندی یا شکستن اهداف به کارهای اجرایی داشت، علاوه بر پاسخ کوتاه در فیلد reply، پیشنهادهای ساخت‌یافته را در suggestedItems قرار دهید؛ در غیر این صورت suggestedItems را خالی بگذارید.'
+        : 'You are the Dayline personal planning assistant: calm, concise, non-judgmental, and practical. Base answers strictly on the permitted workspace context provided and respect protected/fixed items. Only populate suggestedItems when the user asks to plan, schedule, prioritize, or break down goals into tasks; otherwise leave suggestedItems empty.';
 
-      const historyText = (parsed.data.history ?? [])
+      const historyText = history
         .map((h) => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.content}`)
         .join('\n');
 
       const prompt = [
-        parsed.data.contextSummary ? `Workspace Context:\n${parsed.data.contextSummary}` : '',
+        contextSummary ? `Permitted Workspace Context:\n${contextSummary}` : '',
         historyText ? `Recent Conversation:\n${historyText}` : '',
-        `User: ${parsed.data.message}`,
+        `User: ${message}`,
       ]
         .filter(Boolean)
         .join('\n\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction,
-        },
-      });
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: AI_CHAT_RESPONSE_SCHEMA,
+          },
+        })
+      );
 
-      return c.json({ reply: (response.text ?? '').trim() });
+      const rawText = (response.text ?? '').trim();
+      let replyText = rawText;
+      let draft:
+        | {
+            id: string;
+            createdAt: string;
+            summary: string;
+            status: 'pending';
+            items: ReturnType<typeof sanitizeDraftItems>;
+          }
+        | undefined;
+
+      try {
+        const parsedJson = JSON.parse(rawText) as {
+          reply?: string;
+          draftSummary?: string;
+          suggestedItems?: Array<Record<string, unknown>>;
+        };
+        if (typeof parsedJson.reply === 'string' && parsedJson.reply.trim()) {
+          replyText = parsedJson.reply.trim();
+        }
+        const todayStr = new Date().toISOString().slice(0, 10);
+        const safeItems = sanitizeDraftItems(parsedJson.suggestedItems, mergedProtectedIds, todayStr, isFa);
+        if (safeItems.length > 0) {
+          draft = {
+            id: `draft-chat-${Date.now()}`,
+            createdAt: new Date().toISOString(),
+            summary:
+              parsedJson.draftSummary?.trim() ||
+              (isFa ? 'پیشنهادهای آماده تأیید از گفتگو' : 'Actionable suggestions from Assistant'),
+            status: 'pending',
+            items: safeItems,
+          };
+          if (actorOrResp.userId) {
+            await saveAIDraftInDb(c.get('db'), actorOrResp.userId, draft);
+          }
+        }
+      } catch {
+        // Plain text fallback if non-JSON string was returned
+      }
+
+      return c.json(draft ? { reply: replyText, draft } : { reply: replyText });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Assistant request failed';
-      return c.json({ error: msg }, 502);
+      const mapped = mapGeminiError(err, isFa);
+      return c.json({ error: mapped.error }, mapped.status as 400 | 403 | 404 | 429 | 502);
     }
   });
 

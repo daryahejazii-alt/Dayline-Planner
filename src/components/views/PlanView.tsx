@@ -469,7 +469,7 @@ export const PlanView: React.FC = () => {
                 onClick={() => setPlannerSection(tab.id)}
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors min-h-[38px] ${
                   active
-                    ? 'bg-[var(--dl-primary)] text-white shadow-xs'
+                    ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] shadow-xs'
                     : 'bg-[var(--dl-surface-muted)] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
                 }`}
               >
@@ -726,7 +726,7 @@ export const PlanView: React.FC = () => {
             />
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)] min-h-[42px]"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[42px]"
             >
               <Plus className="w-4 h-4" />
               <span>{wT.addBtn}</span>
@@ -748,7 +748,7 @@ export const PlanView: React.FC = () => {
                     reorderTasksDrag(pendingInboxOrderIds);
                     setPendingInboxOrderIds(null);
                   }}
-                  className="rounded-lg bg-[var(--dl-primary)] px-3 py-1 font-semibold text-white"
+                  className="rounded-lg bg-[var(--dl-accent)] px-3 py-1 font-semibold text-[var(--dl-accent-ink)]"
                 >
                   {isFa ? 'بله، دستی شود' : 'Switch to Manual'}
                 </button>
@@ -972,7 +972,7 @@ export const PlanView: React.FC = () => {
                       onClick={() => setReviewEnergy(lv)}
                       className={`h-7 w-7 rounded-lg font-mono-num text-xs font-semibold ${
                         reviewEnergy === lv
-                          ? 'bg-[var(--dl-primary)] text-white'
+                          ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]'
                           : 'border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)]'
                       }`}
                     >
@@ -982,7 +982,7 @@ export const PlanView: React.FC = () => {
                 </div>
                 <button
                   type="submit"
-                  className="rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)] min-h-[40px]"
+                  className="rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[40px]"
                 >
                   {isFa ? 'ذخیره مرور' : 'Save Review'}
                 </button>
@@ -1116,7 +1116,7 @@ export const PlanView: React.FC = () => {
               />
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)] min-h-[40px]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[40px]"
               >
                 <Plus className="w-4 h-4" />
                 <span>{t.createProjectBtn}</span>
@@ -1609,7 +1609,7 @@ export const PlanView: React.FC = () => {
                       onChange={(e) => setSeasonGoalTargetById((p) => ({ ...p, [season.id]: e.target.value }))}
                       className="w-20 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2.5 py-1.5 text-xs tabular-nums"
                     />
-                    <button type="submit" className="rounded-xl bg-[var(--dl-primary)] text-white px-3.5 py-1.5 text-xs font-semibold">
+                    <button type="submit" className="rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] px-3.5 py-1.5 text-xs font-semibold">
                       + {t.addGoalBtn}
                     </button>
                   </form>

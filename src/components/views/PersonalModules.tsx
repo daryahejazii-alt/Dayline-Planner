@@ -112,7 +112,7 @@ export const TagsManagerView: React.FC = () => {
               }}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                 tagsSectionFilter === sec.id
-                  ? 'bg-[var(--dl-primary)] text-white'
+                  ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]'
                   : 'border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
               }`}
             >
@@ -165,7 +165,7 @@ export const TagsManagerView: React.FC = () => {
             />
             <button
               type="submit"
-              className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-[var(--dl-primary)] text-white px-3 py-2 text-xs font-semibold hover:bg-[var(--dl-primary-hover)] min-h-[42px] whitespace-nowrap"
+              className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-3 py-2 text-xs font-semibold hover:bg-[var(--dl-accent-hover)] min-h-[42px] whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
               <span>{isFa ? 'افزودن' : 'Add'}</span>
@@ -249,7 +249,7 @@ export const TagsManagerView: React.FC = () => {
                           }
                           setEditingId(null);
                         }}
-                        className="rounded-lg bg-[var(--dl-primary)] px-2.5 py-1 text-xs font-medium text-white"
+                        className="rounded-lg bg-[var(--dl-accent)] px-2.5 py-1 text-xs font-medium text-[var(--dl-accent-ink)]"
                       >
                         {isFa ? 'ذخیره' : 'Save'}
                       </button>
@@ -511,7 +511,7 @@ export const ClassesModuleView: React.FC = () => {
           </div>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2.5 text-xs font-semibold hover:bg-[var(--dl-primary-hover)] min-h-[42px]"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-4 py-2.5 text-xs font-semibold hover:bg-[var(--dl-accent-hover)] min-h-[42px]"
           >
             <Plus className="w-4 h-4" />
             <span>{isFa ? 'ثبت کلاس' : 'Save Class'}</span>
@@ -942,7 +942,7 @@ export const MedicineModuleView: React.FC = () => {
                       setSelectedDays((prev) => (prev.includes(wd) ? prev.filter((x) => x !== wd) : [...prev, wd]))
                     }
                     className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
-                      active ? 'bg-[var(--dl-primary)] text-white' : 'border border-[var(--dl-border)] text-[var(--dl-ink-muted)]'
+                      active ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]' : 'border border-[var(--dl-border)] text-[var(--dl-ink-muted)]'
                     }`}
                   >
                     {getWeekdayShortName(wd, lang)}
@@ -976,7 +976,7 @@ export const MedicineModuleView: React.FC = () => {
 
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2.5 text-xs font-semibold hover:bg-[var(--dl-primary-hover)] min-h-[42px]"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-4 py-2.5 text-xs font-semibold hover:bg-[var(--dl-accent-hover)] min-h-[42px]"
           >
             <Plus className="w-4 h-4" />
             <span>{isFa ? 'ذخیره یادآور' : 'Save Schedule'}</span>
@@ -1159,7 +1159,7 @@ export const ListsModuleView: React.FC = () => {
               onClick={() => setKindFilter(f.id)}
               className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                 kindFilter === f.id
-                  ? 'bg-[var(--dl-primary)] text-white'
+                  ? 'bg-[var(--dl-accent)] text-[var(--dl-accent-ink)]'
                   : 'border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
               }`}
             >
@@ -1204,7 +1204,7 @@ export const ListsModuleView: React.FC = () => {
           />
           <button
             type="submit"
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-primary)] text-white px-4 py-2 text-xs font-semibold hover:bg-[var(--dl-primary-hover)] min-h-[42px]"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] px-4 py-2 text-xs font-semibold hover:bg-[var(--dl-accent-hover)] min-h-[42px]"
           >
             <Plus className="w-4 h-4" />
             <span>{isFa ? 'ساخت لیست' : 'Create List'}</span>
@@ -1391,7 +1391,7 @@ export const ListsModuleView: React.FC = () => {
                   <button
                     type="submit"
                     aria-label="Add list item"
-                    className="rounded-lg bg-[var(--dl-primary)] p-1.5 text-white hover:bg-[var(--dl-primary-hover)]"
+                    className="rounded-lg bg-[var(--dl-accent)] p-1.5 text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
                   >
                     <CheckSquare className="w-4 h-4" />
                   </button>

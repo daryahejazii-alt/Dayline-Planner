@@ -1,41 +1,47 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
-  BookOpen,
-  CalendarClock,
+  Calendar,
   Check,
   CheckSquare,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock,
-  Coffee,
   Copy,
   Eye,
   EyeOff,
-  Flame,
+  GraduationCap,
   HeartPulse,
-  Pill,
+  ListFilter,
+  MoreHorizontal,
+  Pin,
+  Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
-  Sparkles,
-  Star,
   Trash2,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useDayline } from '../../state/DaylineContext';
 import { addDaysIso, formatDateLabel, formatDigits, formatDualDate, todayIso } from '../../core/calendar';
 import {
+  buildTodayHourlyWindow,
   computeDailyWorkload,
   computeDeadlinesDashboard,
   computeHabitStats,
   computeTaskGroupProgress,
+  convertCurrencyAmount,
   detectTimeConflicts,
+  formatCurrencyAmount,
   isTaskOverdue,
   projectClassesForDateRange,
   projectMedicationDosesForDate,
+  selectUpNextActivity,
   sortTasksByMode,
 } from '../../core/planner';
 import { analyzeAndProposeSchedule, type ScheduleProposalItem } from '../../core/scheduler';
@@ -48,10 +54,41 @@ import {
 import { getTranslations } from '../../i18n/translations';
 import { TaskRow } from '../shared/TaskRow';
 import { SwipeableActionRow } from '../shared/SwipeableActionRow';
+import { DaylineCharacter } from '../shared/BrandVisuals';
+
+function formatHoursMinutes(minutes: number, digits: 'latin' | 'persian', isFa: boolean): string {
+  const safe = Math.max(0, Math.round(minutes));
+  const hrs = Math.floor(safe / 60);
+  const mins = safe % 60;
+  if (isFa) {
+    if (hrs === 0) return `${formatDigits(mins, digits)} د`;
+    if (mins === 0) return `${formatDigits(hrs, digits)} س`;
+    return `${formatDigits(hrs, digits)} س ${formatDigits(mins, digits)} د`;
+  }
+  if (hrs === 0) return `${formatDigits(mins, digits)}m`;
+  if (mins === 0) return `${formatDigits(hrs, digits)}h`;
+  return `${formatDigits(hrs, digits)}h ${formatDigits(mins, digits)}m`;
+}
+
+function getDateChipParts(iso: string, digits: 'latin' | 'persian', isFa: boolean): { month: string; day: string } {
+  const dt = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) {
+    return { month: '---', day: formatDigits(iso.slice(8, 10), digits) };
+  }
+  const month = new Intl.DateTimeFormat(isFa ? 'fa-IR' : 'en-US', {
+    month: 'short',
+    timeZone: 'UTC',
+  })
+    .format(dt)
+    .toUpperCase();
+  const day = formatDigits(String(dt.getUTCDate()).padStart(2, '0'), digits);
+  return { month, day };
+}
 
 export const TodayView: React.FC = () => {
   const {
     store,
+    createTask,
     updateTask,
     updatePlan,
     updateProject,
@@ -66,26 +103,18 @@ export const TodayView: React.FC = () => {
     reorderTasksDrag,
     applyDailyRollover,
     applySmartScheduleProposals,
-    duplicateHabit,
-    deleteHabit,
-    toggleHabitForDate,
-    logHabitNumericValue,
-    toggleHabitRestDay,
-    duplicateClass,
-    deleteClass,
-    duplicateMedication,
-    deleteMedication,
-    logMedicationDose,
+    startFocusTimer,
+    resumeFocusTimer,
     setActiveTab,
     openPlannerSection,
     openSettingsSection,
+    openHealthSection,
     openDetail,
     openQuickAddWithDefaults,
     updatePreferences,
     updateViewPreferences,
     updateDashboardModules,
     resetDashboardModulesDefault,
-    toggleDashboardModuleCollapsed,
     setOnboardingOpen,
   } = useDayline();
 
@@ -94,7 +123,14 @@ export const TodayView: React.FC = () => {
   const [smartModalOpen, setSmartModalOpen] = useState(false);
   const [chosenProposalIds, setChosenProposalIds] = useState<Record<string, boolean>>({});
   const [showCollapsedDone, setShowCollapsedDone] = useState(false);
+  const [rolloverExpanded, setRolloverExpanded] = useState(false);
   const [customizeHomeOpen, setCustomizeHomeOpen] = useState(false);
+
+  // Clean header icon popovers for My tasks
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [inlineTaskTitle, setInlineTaskTitle] = useState('');
+  const [inlineAdding, setInlineAdding] = useState(false);
 
   // Filters & non-destructive drag-drop state
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'done'>('all');
@@ -104,6 +140,23 @@ export const TodayView: React.FC = () => {
   const [dragOverTaskId, setDragOverTaskId] = useState<string | null>(null);
   const [pendingManualOrderIds, setPendingManualOrderIds] = useState<string[] | null>(null);
 
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!filterMenuOpen && !moreMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (filterMenuOpen && filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) {
+        setFilterMenuOpen(false);
+      }
+      if (moreMenuOpen && moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [filterMenuOpen, moreMenuOpen]);
+
   const today = todayIso();
   const tomorrow = addDaysIso(today, 1);
   const nowDate = new Date();
@@ -112,8 +165,8 @@ export const TodayView: React.FC = () => {
   const {
     mainThreeTasks,
     otherTodayTasks,
+    allTodayCompletedTasks,
     overdueTasks,
-    timedTasks,
     timeConflicts,
     workload,
     todayProgress,
@@ -121,14 +174,17 @@ export const TodayView: React.FC = () => {
     todayClasses,
     todayMedDoses,
     todayExercises,
+    todaySpendAmount,
+    upNext,
+    hourlyWindow,
     smartAnalysis,
   } = useMemo(() => {
     if (!store) {
       return {
         mainThreeTasks: [],
         otherTodayTasks: [],
+        allTodayCompletedTasks: [],
         overdueTasks: [],
-        timedTasks: [],
         timeConflicts: [],
         workload: {
           taskCount: 0,
@@ -150,6 +206,9 @@ export const TodayView: React.FC = () => {
         todayClasses: [],
         todayMedDoses: [],
         todayExercises: [],
+        todaySpendAmount: 0,
+        upNext: null,
+        hourlyWindow: null,
         smartAnalysis: null,
       };
     }
@@ -159,16 +218,14 @@ export const TodayView: React.FC = () => {
       .sort((a, b) => a.sortOrder - b.sortOrder);
 
     const todayList = active.filter((t) => t.scheduledDate === today);
-    const mainThree = todayList.filter((t) => t.isMainThree);
+    const mainThree = todayList.filter((t) => t.isMainThree && t.status === 'pending');
     const others = todayList.filter((t) => !t.isMainThree);
+    const completedToday = todayList.filter((t) => t.status !== 'pending');
     const overdue = active.filter((t) => isTaskOverdue(t, today) && t.scheduledDate !== today);
-    const timed = todayList
-      .filter((t) => t.startTime)
-      .sort((a, b) => (a.startTime ?? '').localeCompare(b.startTime ?? ''));
 
     const horizon = store.preferences.deadlineHorizonDays ?? 7;
     const allDeadlines = computeDeadlinesDashboard(store.tasks, store.plans, store.projects, today);
-    const filteredDeadlines = allDeadlines.filter((d) => d.daysRemaining <= horizon).slice(0, 5);
+    const filteredDeadlines = allDeadlines.filter((d) => d.daysRemaining <= horizon).slice(0, 4);
 
     const classesToday = projectClassesForDateRange(store.classes, store.classExceptions, today, today).filter(
       (c) => !c.cancelled
@@ -181,6 +238,21 @@ export const TodayView: React.FC = () => {
       nowHHMM
     );
     const exercisesToday = (store.exerciseLogs ?? []).filter((e) => !e.deletedAt && e.date === today);
+
+    const reportingCurrency = store.moneySettings.reportingCurrency ?? store.moneySettings.currency;
+    const rates = store.moneySettings.exchangeRates;
+    const spendToday = store.moneyEntries
+      .filter(
+        (m) =>
+          !m.deletedAt &&
+          m.date === today &&
+          m.confirmed !== false &&
+          (m.kind === 'fixed' || m.kind === 'variable')
+      )
+      .reduce(
+        (sum, m) => sum + convertCurrencyAmount(m.amount, m.currency ?? store.moneySettings.currency, reportingCurrency, rates),
+        0
+      );
 
     const analysis = analyzeAndProposeSchedule({
       dateIso: today,
@@ -204,8 +276,8 @@ export const TodayView: React.FC = () => {
     return {
       mainThreeTasks: mainThree,
       otherTodayTasks: others,
+      allTodayCompletedTasks: completedToday,
       overdueTasks: overdue,
-      timedTasks: timed,
       timeConflicts: detectTimeConflicts(store.tasks, today),
       workload: computeDailyWorkload(
         store.tasks,
@@ -214,16 +286,19 @@ export const TodayView: React.FC = () => {
         store.preferences.dailyCapacityTasks
       ),
       todayProgress: computeTaskGroupProgress(todayList, store.subtasks),
-      upcomingDeadlines: filteredDeadlines.length > 0 ? filteredDeadlines : allDeadlines.slice(0, 4),
+      upcomingDeadlines: filteredDeadlines.length > 0 ? filteredDeadlines : allDeadlines.slice(0, 3),
       todayClasses: classesToday,
       todayMedDoses: medDosesToday,
       todayExercises: exercisesToday,
+      todaySpendAmount: Math.round(spendToday * 100) / 100,
+      upNext: selectUpNextActivity(store, today, nowHHMM, store.preferences.language),
+      hourlyWindow: buildTodayHourlyWindow(store, today, nowHHMM),
       smartAnalysis: analysis,
     };
   }, [store, today, nowHHMM]);
 
   const completedVisibility: CompletedVisibility =
-    store?.preferences.viewPreferences?.completedVisibility ?? 'show_all';
+    store?.preferences.viewPreferences?.completedVisibility ?? 'collapse_completed';
   const todaySortMode: TaskSortMode = store?.preferences.viewPreferences?.todaySortMode ?? 'priority';
 
   const filteredOtherTodayTasks = useMemo(() => {
@@ -243,9 +318,10 @@ export const TodayView: React.FC = () => {
       list = list.filter((tk) => tk.priority === priorityFilter);
     }
     if (projectFilter !== 'all') {
-      list = projectFilter === 'none'
-        ? list.filter((tk) => !tk.projectId)
-        : list.filter((tk) => tk.projectId === projectFilter);
+      list =
+        projectFilter === 'none'
+          ? list.filter((tk) => !tk.projectId)
+          : list.filter((tk) => tk.projectId === projectFilter);
     }
     return sortTasksByMode(list, todaySortMode);
   }, [otherTodayTasks, statusFilter, completedVisibility, priorityFilter, projectFilter, todaySortMode]);
@@ -258,18 +334,23 @@ export const TodayView: React.FC = () => {
   const digits = preferences.digitStyle;
   const dual = formatDualDate(today, preferences.primaryCalendar, digits, lang);
   const pctSign = isFa ? '٪' : '%';
+  const reportingCurrency = store.moneySettings.reportingCurrency ?? store.moneySettings.currency;
 
   const hr = nowDate.getHours();
-  const greeting =
-    hr < 12 ? t.greetingMorning : hr < 18 ? t.greetingAfternoon : t.greetingEvening;
+  const greeting = hr < 12 ? t.greetingMorning : hr < 18 ? t.greetingAfternoon : t.greetingEvening;
 
   const activeHabits = habits.filter((h) => !h.deletedAt && !h.archivedAt);
+  const completedHabitsCount = activeHabits.filter((h) => computeHabitStats(h, habitLogs, today).todayCompleted).length;
   const activeProjects = store.projects.filter((p) => !p.deletedAt);
 
-  // Merge dashboard modules with DEFAULT_DASHBOARD_MODULES so newly added modules appear
+  // Merge dashboard modules with DEFAULT_DASHBOARD_MODULES (ignoring deprecated priorities/schedule_health duplication)
   const allModules = (() => {
     const existing = preferences.dashboardModules?.length > 0 ? preferences.dashboardModules : DEFAULT_DASHBOARD_MODULES;
-    const map = new Map(existing.map((m) => [m.id, m]));
+    const map = new Map(
+      existing
+        .filter((m) => m.id !== 'priorities' && m.id !== 'schedule_health')
+        .map((m) => [m.id, m])
+    );
     DEFAULT_DASHBOARD_MODULES.forEach((def, idx) => {
       if (!map.has(def.id)) {
         map.set(def.id, { ...def, order: existing.length + idx });
@@ -278,8 +359,10 @@ export const TodayView: React.FC = () => {
     return Array.from(map.values()).sort((a, b) => a.order - b.order);
   })();
 
-  const orderedModules = allModules.filter((m) => m.visible);
-  const isCollapsed = (modId: string) => Boolean(allModules.find((m) => m.id === modId)?.collapsed);
+  const isModuleVisible = (modId: string) => {
+    const found = allModules.find((m) => m.id === modId);
+    return found ? found.visible : true;
+  };
 
   const moveDashboardModule = (modId: string, dir: -1 | 1) => {
     const idx = allModules.findIndex((m) => m.id === modId);
@@ -299,15 +382,15 @@ export const TodayView: React.FC = () => {
   };
 
   const MODULE_LABELS: Record<string, string> = {
-    overview: isFa ? 'پیشرفت و ظرفیت امروز' : "Today's Progress & Workload",
-    priorities: t.mainThreeTitle,
+    up_next: isFa ? 'کارت برنامه بعدی (Up Next)' : 'Up Next Focus Card',
+    overview: isFa ? 'پیشرفت و بار کاری روزانه' : 'Daily Progress & Workload',
+    tasks: t.myTasksTitle,
     deadlines: t.deadlinesTitle,
     hourly_preview: t.scheduleTitle,
-    tasks: t.otherTasksTitle,
     habits: t.habitsTitle,
     classes: t.classesTitle,
     health_meds: t.healthMedsTitle,
-    schedule_health: t.classesMedTitle,
+    money: t.moneyCardTitle,
   };
 
   const toggleSelectId = (id: string) => {
@@ -333,9 +416,21 @@ export const TodayView: React.FC = () => {
   };
 
   const collapsedDoneTodayTasks =
-    statusFilter === 'all' && completedVisibility === 'collapse_completed'
-      ? otherTodayTasks.filter((tk) => tk.status !== 'pending')
-      : [];
+    statusFilter === 'all' && completedVisibility === 'collapse_completed' ? allTodayCompletedTasks : [];
+
+  const handleInlineAddTask = () => {
+    const clean = inlineTaskTitle.trim();
+    if (!clean) return;
+    createTask({
+      title: clean,
+      scheduledDate: today,
+      bucket: 'active',
+      estimatedMinutes: 25,
+      priority: 'none',
+    });
+    setInlineTaskTitle('');
+    setInlineAdding(false);
+  };
 
   const handleDropTask = (targetId: string) => {
     setDragOverTaskId(null);
@@ -343,7 +438,7 @@ export const TodayView: React.FC = () => {
       setDraggingTaskId(null);
       return;
     }
-    const ids = filteredOtherTodayTasks.map((tItem) => tItem.id);
+    const ids = [...mainThreeTasks, ...filteredOtherTodayTasks].map((tItem) => tItem.id);
     const fromIdx = ids.indexOf(draggingTaskId);
     const toIdx = ids.indexOf(targetId);
     setDraggingTaskId(null);
@@ -362,1217 +457,1075 @@ export const TodayView: React.FC = () => {
     reorderTasksDrag(nextIds);
   };
 
-  // Unified hourly preview items (tasks + classes + medications) filtered from current hour - 1 forward
-  const minPreviewTime = `${String(Math.max(0, hr - 1)).padStart(2, '0')}:00`;
-  const hourlyPreviewItems = [
-    ...timedTasks.map((tk) => ({
-      id: `tk-${tk.id}`,
-      entityKind: 'task' as const,
-      entityId: tk.id,
-      title: tk.title,
-      startTime: tk.startTime ?? '00:00',
-      endTime: tk.endTime,
-      done: tk.status === 'done',
-      meta:
-        tk.kind === 'appointment'
-          ? isFa ? 'رویداد' : 'Event'
-          : tk.kind === 'note'
-            ? isFa ? 'یادداشت' : 'Note'
-            : undefined,
-    })),
-    ...todayClasses.map((cls) => ({
-      id: `cls-${cls.occurrenceId}`,
-      entityKind: 'class' as const,
-      entityId: cls.classId,
-      title: cls.title,
-      startTime: cls.startTime,
-      endTime: cls.endTime,
-      done: false,
-      meta: cls.location || (isFa ? 'کلاس' : 'Class'),
-    })),
-    ...todayMedDoses.map((dose) => ({
-      id: `med-${dose.doseKey}`,
-      entityKind: 'medication' as const,
-      entityId: dose.medication.id,
-      title: `${dose.medication.name}${dose.medication.dosage ? ` (${dose.medication.dosage})` : ''}`,
-      startTime: dose.scheduledTime,
-      endTime: null as string | null,
-      done: dose.state === 'taken',
-      meta: isFa ? 'دارو' : 'Medicine',
-    })),
-  ]
-    .sort((a, b) => a.startTime.localeCompare(b.startTime))
-    .filter((item) => item.startTime >= minPreviewTime || !item.done)
-    .slice(0, 6);
+  const handleUpNextAction = () => {
+    if (!upNext) return;
+    if (upNext.actionKind === 'start_focus') {
+      startFocusTimer({
+        mode: 'standard',
+        workMinutes: Math.min(60, Math.max(15, upNext.estimatedMinutes || preferences.defaultFocusWorkMinutes || 25)),
+        breakMinutes: preferences.defaultFocusBreakMinutes || 5,
+        taskId: upNext.entityId,
+        taskTitle: upNext.title,
+        phase: 'work',
+      });
+      openPlannerSection('focus');
+      return;
+    }
+    if (upNext.actionKind === 'continue') {
+      if (store.activeFocusTimer && store.activeFocusTimer.status !== 'idle') {
+        if (store.activeFocusTimer.status === 'paused') resumeFocusTimer();
+      } else {
+        startFocusTimer({
+          mode: 'standard',
+          workMinutes: Math.min(60, Math.max(15, upNext.estimatedMinutes || preferences.defaultFocusWorkMinutes || 25)),
+          breakMinutes: preferences.defaultFocusBreakMinutes || 5,
+          taskId: upNext.entityId,
+          taskTitle: upNext.title,
+          phase: 'work',
+        });
+      }
+      openPlannerSection('focus');
+      return;
+    }
+    if (upNext.actionKind === 'view_event' && upNext.entityId) {
+      openDetail({
+        kind: upNext.entityKind === 'class' ? 'class' : upNext.entityKind === 'medication' ? 'medication' : 'task',
+        id: upNext.entityId,
+      });
+      return;
+    }
+    if (upNext.entityId) {
+      openDetail({ kind: 'task', id: upNext.entityId });
+      return;
+    }
+    openQuickAddWithDefaults({ scheduledDate: today });
+  };
 
-  // Candidate tasks to quickly pin into Top 3 Priorities
-  const candidateMainThreeTasks = otherTodayTasks.filter((tk) => tk.status === 'pending' && !tk.isMainThree);
+  const remainingTasksCount = mainThreeTasks.length + otherTodayTasks.filter((tk) => tk.status === 'pending').length;
 
-  // SVG Ring calculation for Today's Progress
-  const ringRadius = 22;
+  // Progress SVG Ring (44px compact)
+  const ringRadius = 18;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - Math.min(100, Math.max(0, todayProgress.percent)) / 100);
   const loadPct = Math.min(100, Math.round(workload.loadRatio * 100));
-  const workloadColor = workload.isOverloaded
-    ? '#DC5252'
-    : workload.loadRatio >= 0.85
-      ? '#D5A52C'
-      : workload.loadRatio >= 0.65
-        ? '#426FA5'
-        : '#77A894';
+  const availableMinutes = Math.max(0, workload.capacityMinutes - workload.totalMinutes);
+  const overloadedByMinutes = Math.max(0, workload.totalMinutes - workload.capacityMinutes);
 
-  const renderClassesCard = () => {
-    const collapsed = isCollapsed('classes');
+  const companionState =
+    store.activeFocusTimer && store.activeFocusTimer.status === 'running'
+      ? 'focus'
+      : todayProgress.percent >= 100 && todayProgress.totalActive > 0
+        ? 'success'
+        : workload.isOverloaded || timeConflicts.length > 0
+          ? 'thinking'
+          : 'idle';
+
+  const pendingMedCount = todayMedDoses.filter((d) => d.state === 'upcoming' || d.state === 'not_taken').length;
+
+  const overviewGridItems = [
+    isModuleVisible('habits') && {
+      id: 'habits',
+      icon: RefreshCw,
+      title: isFa ? 'عادت‌ها' : 'Habits',
+      subtitle: isFa
+        ? `${formatDigits(completedHabitsCount, digits)} از ${formatDigits(activeHabits.length, digits)} تکمیل`
+        : `${formatDigits(completedHabitsCount, digits)} of ${formatDigits(activeHabits.length, digits)} completed`,
+      onClick: () => openPlannerSection('habits'),
+    },
+    isModuleVisible('classes') && {
+      id: 'classes',
+      icon: GraduationCap,
+      title: isFa ? 'کلاس‌ها' : 'Classes',
+      subtitle:
+        todayClasses.length === 0
+          ? isFa ? 'بدون کلاس امروز' : 'No classes today'
+          : isFa
+            ? `${formatDigits(todayClasses.length, digits)} کلاس امروز`
+            : `${formatDigits(todayClasses.length, digits)} ${todayClasses.length === 1 ? 'class' : 'classes'} today`,
+      onClick: () => openSettingsSection('classes'),
+    },
+    isModuleVisible('health_meds') && {
+      id: 'health_meds',
+      icon: HeartPulse,
+      title: isFa ? 'سلامت و دارو' : 'Health & Meds',
+      subtitle:
+        pendingMedCount > 0
+          ? isFa
+            ? `${formatDigits(pendingMedCount, digits)} یادآور`
+            : `${formatDigits(pendingMedCount, digits)} ${pendingMedCount === 1 ? 'reminder' : 'reminders'}`
+          : todayExercises.length > 0
+            ? isFa
+              ? `${formatDigits(todayExercises.length, digits)} تمرین ثبت‌شده`
+              : `${formatDigits(todayExercises.length, digits)} workout logged`
+            : isFa
+              ? 'همه‌چیز مرتب'
+              : 'All clear today',
+      onClick: () => openHealthSection('overview', 'settings'),
+    },
+    isModuleVisible('money') && {
+      id: 'money',
+      icon: Wallet,
+      title: t.moneyCardTitle,
+      subtitle:
+        todaySpendAmount > 0
+          ? formatCurrencyAmount(todaySpendAmount, reportingCurrency, digits, lang)
+          : t.dailySpendingLabel,
+      onClick: () => openPlannerSection('finance'),
+    },
+  ].filter(Boolean) as Array<{
+    id: string;
+    icon: React.ComponentType<{ className?: string }>;
+    title: string;
+    subtitle: string;
+    onClick: () => void;
+  }>;
+
+  const renderUpNextCard = () => {
+    if (!isModuleVisible('up_next') || !upNext) return null;
     return (
       <section
-        key="classes"
-        className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-3"
+        data-testid="today-up-next-card"
+        className="relative overflow-hidden rounded-2xl border border-[var(--dl-border)] p-4 sm:p-5 transition-colors"
+        style={{
+          background: `linear-gradient(150deg, var(--dl-upnext-top) 0%, var(--dl-upnext-bottom) 100%)`,
+        }}
       >
-        <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => toggleDashboardModuleCollapsed('classes')}
-            aria-expanded={!collapsed}
-            className="flex items-center gap-1.5 text-start"
-          >
-            <BookOpen className="w-4 h-4 text-[var(--dl-primary-text)]" />
-            <h2 className="text-sm font-bold text-[var(--dl-ink)]">{t.classesTitle}</h2>
-            {collapsed ? <ChevronDown className="w-3.5 h-3.5 text-[var(--dl-ink-subtle)]" /> : <ChevronUp className="w-3.5 h-3.5 text-[var(--dl-ink-subtle)]" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => openSettingsSection('classes')}
-            className="text-xs font-medium text-[var(--dl-primary-text)] hover:underline"
-          >
-            {isFa ? 'مدیریت کلاس‌ها' : 'Manage'}
-          </button>
-        </div>
+        {/* Subtle organic wave backdrop */}
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 400 96"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute bottom-0 inset-x-0 w-full h-16 opacity-60"
+        >
+          <path
+            d="M0,48 C75,18 155,78 245,42 C310,16 360,36 400,26 L400,96 L0,96 Z"
+            fill="var(--dl-upnext-wave)"
+          />
+        </svg>
 
-        {!collapsed && (
-          todayClasses.length === 0 ? (
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-[var(--dl-ink-muted)]">{t.noClassesToday}</p>
-              <button
-                type="button"
-                onClick={() => openQuickAddWithDefaults({ defaultType: 'class' })}
-                className="text-xs font-semibold text-[var(--dl-primary-text)] hover:underline shrink-0"
-              >
-                + {isFa ? 'افزودن کلاس' : 'Add'}
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {todayClasses.map((cls) => (
-                <SwipeableActionRow
-                  key={cls.occurrenceId}
-                  testId={`today-class-${cls.occurrenceId}`}
-                  itemLabel={cls.title}
-                  onEdit={() => openDetail({ kind: 'class', id: cls.classId })}
-                  onDelete={() => deleteClass(cls.classId)}
-                  moreActions={[
-                    {
-                      id: 'duplicate',
-                      label: isFa ? 'کپی کلاس' : 'Duplicate Class',
-                      icon: <Copy className="w-3.5 h-3.5" />,
-                      onSelect: () => duplicateClass(cls.classId),
-                    },
-                  ]}
-                  surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 hover:border-[var(--dl-primary)] transition-colors"
-                >
-                  <button
-                    type="button"
-                    onClick={() => openDetail({ kind: 'class', id: cls.classId })}
-                    className="w-full text-start flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[var(--dl-ink)] truncate">{cls.title}</div>
-                      <div className="text-[11px] text-[var(--dl-ink-muted)] truncate">
-                        {t.nextClassLabel}
-                        {cls.location ? ` · ${cls.location}` : ''}
-                      </div>
-                    </div>
-                    <span className="font-mono-num shrink-0 text-[var(--dl-primary-text)] font-medium">
-                      {formatDigits(`${cls.startTime}–${cls.endTime}`, digits)}
-                    </span>
-                  </button>
-                </SwipeableActionRow>
-              ))}
-            </div>
-          )
-        )}
-      </section>
-    );
-  };
+        <div className="relative z-10">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--dl-ink-muted)]">
+              {t.upNextLabel}
+            </span>
+            <span className="rounded-full bg-[var(--dl-brand)]/25 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--dl-primary-soft-ink)] dark:text-[var(--dl-ink)] tabular-nums">
+              {formatDigits(upNext.badgeText, digits)}
+            </span>
+          </div>
 
-  const renderHealthMedsCard = () => {
-    const collapsed = isCollapsed('health_meds');
-    return (
-      <section
-        key="health_meds"
-        className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-3"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => toggleDashboardModuleCollapsed('health_meds')}
-            aria-expanded={!collapsed}
-            className="flex items-center gap-1.5 text-start"
-          >
-            <HeartPulse className="w-4 h-4 text-[var(--dl-health)]" />
-            <h2 className="text-sm font-bold text-[var(--dl-ink)]">{t.healthMedsTitle}</h2>
-            {collapsed ? <ChevronDown className="w-3.5 h-3.5 text-[var(--dl-ink-subtle)]" /> : <ChevronUp className="w-3.5 h-3.5 text-[var(--dl-ink-subtle)]" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => openSettingsSection('health')}
-            className="text-xs font-medium text-[var(--dl-primary-text)] hover:underline"
-          >
-            {isFa ? 'مرکز سلامت' : 'Health Hub'}
-          </button>
-        </div>
+          <h2 className="mt-1 font-editorial text-xl sm:text-[22px] font-bold text-[var(--dl-ink)] leading-snug truncate" dir="auto">
+            {upNext.title}
+          </h2>
 
-        {!collapsed && (
-          todayMedDoses.length === 0 && todayExercises.length === 0 ? (
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-[var(--dl-ink-muted)]">{t.noMedsToday}</p>
-              <button
-                type="button"
-                onClick={() => openQuickAddWithDefaults({ defaultType: 'exercise', scheduledDate: today })}
-                className="text-xs font-semibold text-[var(--dl-primary-text)] hover:underline shrink-0"
-              >
-                + {isFa ? 'ثبت تمرین' : 'Log Workout'}
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {todayMedDoses.map((dose) => (
-                <SwipeableActionRow
-                  key={dose.doseKey}
-                  testId={`today-med-${dose.doseKey}`}
-                  itemLabel={dose.medication.name}
-                  onEdit={() => openDetail({ kind: 'medication', id: dose.medication.id })}
-                  onDelete={() => deleteMedication(dose.medication.id)}
-                  moreActions={[
-                    {
-                      id: 'duplicate',
-                      label: isFa ? 'کپی دارو' : 'Duplicate Medication',
-                      icon: <Copy className="w-3.5 h-3.5" />,
-                      onSelect: () => duplicateMedication(dose.medication.id),
-                    },
-                  ]}
-                  surfaceClassName="flex items-center justify-between gap-2 border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs"
-                >
-                  <button
-                    type="button"
-                    onClick={() => openDetail({ kind: 'medication', id: dose.medication.id })}
-                    className="flex items-center gap-2 min-w-0 flex-1 text-start hover:text-[var(--dl-primary-text)]"
-                  >
-                    <Pill className="w-3.5 h-3.5 text-[var(--dl-success)] shrink-0" />
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[var(--dl-ink)] truncate" dir="auto">
-                        {dose.medication.name}
-                        {dose.medication.dosage ? ` · ${dose.medication.dosage}` : ''}
-                      </div>
-                      <div className="text-[11px] text-[var(--dl-ink-muted)] font-mono-num">
-                        {formatDigits(dose.scheduledTime, digits)} ·{' '}
-                        {isFa
-                          ? dose.state === 'taken'
-                            ? 'مصرف‌شده'
-                            : dose.state === 'skipped'
-                              ? 'ردشده'
-                              : dose.state === 'not_taken'
-                                ? 'مصرف‌نشده'
-                                : 'در پیش'
-                          : dose.state === 'not_taken'
-                            ? 'not taken'
-                            : dose.state}
-                      </div>
-                    </div>
-                  </button>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => logMedicationDose(dose.medication.id, today, dose.scheduledTime, 'taken')}
-                      className={`rounded-md px-2 py-1 text-[11px] font-medium ${
-                        dose.state === 'taken'
-                          ? 'bg-[var(--dl-success)] text-white'
-                          : 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
-                      }`}
-                    >
-                      {t.takeMedBtn}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => logMedicationDose(dose.medication.id, today, dose.scheduledTime, 'skipped')}
-                      className="rounded-md border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2 py-1 text-[11px] text-[var(--dl-ink-muted)]"
-                    >
-                      {t.skipMedBtn}
-                    </button>
-                  </div>
-                </SwipeableActionRow>
-              ))}
+          <div className="mt-1 flex items-center gap-1.5 text-xs text-[var(--dl-ink-muted)] tabular-nums">
+            <Calendar className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{formatDigits(upNext.subtitle, digits)}</span>
+          </div>
 
-              {todayExercises.map((ex) => (
-                <button
-                  key={ex.id}
-                  type="button"
-                  onClick={() => openDetail({ kind: 'exercise', id: ex.id })}
-                  className="w-full text-start flex items-center justify-between gap-2 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs hover:border-[var(--dl-primary)]"
-                >
-                  <span className="font-medium text-[var(--dl-ink)] truncate">{ex.activityType}</span>
-                  <span className="font-mono-num text-[var(--dl-success)] font-semibold shrink-0">
-                    {formatDigits(ex.durationMinutes, digits)} {t.minUnit}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )
-        )}
-      </section>
-    );
-  };
-
-  const renderModule = (modId: string) => {
-    switch (modId) {
-      case 'overview':
-        return (
-          <section
-            key="overview"
-            className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 sm:p-5 space-y-4"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div>
-                <p className="text-xs font-medium text-[var(--dl-ink-muted)]">
-                  {greeting}
-                  <span aria-hidden="true" className="mx-1.5">·</span>
-                  {dual.weekdayName}
-                  {preferences.showDualDates && (
-                    <>
-                      <span aria-hidden="true" className="mx-1.5">·</span>
-                      <span className="tabular-nums">{dual.secondary}</span>
-                    </>
-                  )}
-                </p>
-                <h1 className="mt-1 text-2xl sm:text-3xl font-bold font-editorial text-[var(--dl-ink)] tabular-nums">
-                  {dual.primary}
-                </h1>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCustomizeHomeOpen(true)}
-                  data-testid="customize-home-btn"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs font-medium text-[var(--dl-ink)] hover:border-[var(--dl-primary)] transition-colors whitespace-nowrap min-h-[40px]"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>{t.customizeHome}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={openSmartSchedulePreview}
-                  data-testid="today-smart-schedule-btn"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--dl-border)] bg-[var(--dl-primary-soft)] px-3 py-2 text-xs font-medium text-[var(--dl-primary-soft-ink)] hover:opacity-90 transition-opacity whitespace-nowrap min-h-[40px]"
-                >
-                  <Clock className="w-3.5 h-3.5" />
-                  {t.smartLayoutBtn}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('assistant')}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--dl-primary)] px-3 py-2 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)] transition-colors whitespace-nowrap min-h-[40px]"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {isFa ? 'دستیار هوشمند' : 'Assistant'}
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-[var(--dl-border-soft)] pt-4 items-center">
-              {/* Graphical SVG Today's Progress Ring */}
-              <div className="flex items-center gap-3.5" data-testid="today-progress-widget">
-                <div className="relative h-14 w-14 shrink-0">
-                  <svg viewBox="0 0 56 56" className="h-14 w-14 -rotate-90" aria-hidden="true">
-                    <circle
-                      cx="28"
-                      cy="28"
-                      r={ringRadius}
-                      fill="none"
-                      stroke="var(--dl-surface-muted)"
-                      strokeWidth="5"
-                    />
-                    <circle
-                      cx="28"
-                      cy="28"
-                      r={ringRadius}
-                      fill="none"
-                      stroke={todayProgress.percent >= 100 ? 'var(--dl-success)' : 'var(--dl-primary)'}
-                      strokeWidth="5"
-                      strokeLinecap="round"
-                      strokeDasharray={ringCircumference}
-                      strokeDashoffset={ringOffset}
-                      className="transition-all duration-300"
-                    />
-                  </svg>
-                  <span className="absolute inset-0 flex items-center justify-center text-[11px] font-bold font-mono-num text-[var(--dl-ink)]">
-                    {formatDigits(todayProgress.percent, digits)}{pctSign}
-                  </span>
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between text-xs mb-1">
-                    <span className="font-semibold text-[var(--dl-ink)]">{t.progressLabel}</span>
-                    <span className="text-[var(--dl-ink-muted)] tabular-nums">
-                      {formatDigits(`${todayProgress.doneCount}/${todayProgress.totalActive}`, digits)} {t.tasksWord}
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--dl-surface-muted)]">
-                    <div
-                      className="h-full rounded-full transition-all duration-300"
-                      style={{
-                        width: `${todayProgress.percent}%`,
-                        backgroundColor: todayProgress.percent >= 100 ? 'var(--dl-success)' : 'var(--dl-primary)',
-                      }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Segmented Workload Bar */}
-              <div data-testid="today-workload-widget">
-                <div className="flex items-center justify-between text-xs mb-1.5">
-                  <span className="font-semibold text-[var(--dl-ink)]">{t.capacityLabel}</span>
-                  <span
-                    className={`tabular-nums ${
-                      workload.isOverloaded ? 'font-semibold text-[var(--dl-danger)]' : 'text-[var(--dl-ink-muted)]'
-                    }`}
-                  >
-                    {formatDigits(workload.totalMinutes, digits)} {t.ofWord} {formatDigits(workload.capacityMinutes, digits)} {t.minUnit}
-                    {workload.isOverloaded ? ` · ${t.overloadedTag}` : ''}
-                  </span>
-                </div>
-                <div className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--dl-surface-muted)] flex gap-0.5 p-0.5">
-                  <div
-                    className="h-full rounded-full transition-all duration-300"
-                    style={{
-                      width: `${loadPct}%`,
-                      backgroundColor: workloadColor,
-                    }}
-                  />
-                </div>
-                <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--dl-ink-subtle)] tabular-nums">
-                  <span>{formatDigits(workload.taskCount, digits)} / {formatDigits(workload.capacityTasks, digits)} {t.tasksWord}</span>
-                  <span>{formatDigits(loadPct, digits)}{pctSign}</span>
-                </div>
-              </div>
-            </div>
-
-            {timeConflicts.length > 0 && (
-              <div className="flex items-center gap-2 rounded-xl border border-[#E6BFB8] dark:border-[#63322B] bg-[#FFF5F3] dark:bg-[#2A181A] px-3.5 py-2.5 text-xs text-[var(--dl-danger)]">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>
-                  {t.conflictMsg(
-                    timeConflicts[0].taskATitle,
-                    timeConflicts[0].taskBTitle,
-                    formatDigits(timeConflicts[0].overlapMinutes, digits)
-                  )}
-                </span>
-              </div>
-            )}
-
-            {overdueTasks.length > 0 && (
-              <div className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-[var(--dl-danger)]">
-                    {t.overdueTitle(formatDigits(overdueTasks.length, digits))}
-                  </h2>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        applyDailyRollover(overdueTasks.map((tk) => ({ taskId: tk.id, action: 'today' })))
-                      }
-                      className="rounded-lg bg-[var(--dl-primary-soft)] px-2.5 py-1 text-xs font-medium text-[var(--dl-primary-soft-ink)] hover:opacity-90"
-                    >
-                      {t.moveToToday}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        applyDailyRollover(overdueTasks.map((tk) => ({ taskId: tk.id, action: 'tomorrow' })))
-                      }
-                      className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2.5 py-1 text-xs font-medium text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
-                    >
-                      {t.moveToTomorrow}
-                    </button>
-                  </div>
-                </div>
-                <div className="space-y-2 max-h-60 overflow-y-auto">
-                  {overdueTasks.map((task) => (
-                    <div key={task.id} className="space-y-1">
-                      <TaskRow task={task} compact />
-                      <div className="flex flex-wrap items-center justify-start sm:justify-end gap-x-2.5 gap-y-1 px-1 text-[11px] sm:text-xs">
-                        <button
-                          type="button"
-                          onClick={() => updateTask(task.id, { scheduledDate: today })}
-                          className="font-medium text-[var(--dl-primary-text)] hover:underline whitespace-nowrap"
-                        >
-                          {t.moveToToday}
-                        </button>
-                        <span aria-hidden="true" className="text-[var(--dl-border)]">·</span>
-                        <button
-                          type="button"
-                          onClick={() => updateTask(task.id, { scheduledDate: tomorrow })}
-                          className="text-[var(--dl-ink-muted)] hover:underline whitespace-nowrap"
-                        >
-                          {t.moveToTomorrow}
-                        </button>
-                        <span aria-hidden="true" className="text-[var(--dl-border)]">·</span>
-                        <button
-                          type="button"
-                          onClick={() => updateTask(task.id, { scheduledDate: null, bucket: 'inbox' })}
-                          className="text-[var(--dl-ink-muted)] hover:underline whitespace-nowrap"
-                        >
-                          {t.moveToInbox}
-                        </button>
-                        <span aria-hidden="true" className="text-[var(--dl-border)]">·</span>
-                        <button
-                          type="button"
-                          onClick={() => setTaskStatus(task.id, 'wont_do')}
-                          className="text-[var(--dl-ink-muted)] hover:underline whitespace-nowrap"
-                        >
-                          {t.wontDoBtn}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </section>
-        );
-
-      case 'priorities': {
-        const collapsed = isCollapsed('priorities');
-        return (
-          <section
-            key="priorities"
-            className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3.5 sm:p-5"
-          >
-            <div className="flex items-center justify-between mb-3 gap-2">
-              <button
-                type="button"
-                onClick={() => toggleDashboardModuleCollapsed('priorities')}
-                aria-expanded={!collapsed}
-                className="flex items-center gap-2 text-start"
-              >
-                <Star className="w-4 h-4 text-[var(--dl-primary-text)] fill-current" />
-                <h2 className="text-base font-bold text-[var(--dl-ink)]">{t.mainThreeTitle}</h2>
-                {collapsed ? <ChevronDown className="w-4 h-4 text-[var(--dl-ink-subtle)]" /> : <ChevronUp className="w-4 h-4 text-[var(--dl-ink-subtle)]" />}
-              </button>
-              <span className="text-xs text-[var(--dl-ink-muted)] tabular-nums">
-                {formatDigits(mainThreeTasks.length, digits)} {t.ofThree}
-              </span>
-            </div>
-
-            {!collapsed && (
-              <div className="space-y-2.5">
-                {[0, 1, 2].map((slotIdx) => {
-                  const task = mainThreeTasks[slotIdx];
-                  if (task) {
-                    return (
-                      <div key={task.id} className="flex items-stretch gap-1.5 sm:gap-2">
-                        <span
-                          className="w-5 sm:w-6 shrink-0 flex items-center justify-center rounded-xl bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)] font-mono-num text-[11px] sm:text-xs font-bold"
-                          aria-hidden="true"
-                        >
-                          {formatDigits(slotIdx + 1, digits)}
-                        </span>
-                        <div className="flex-1 min-w-0">
-                          <TaskRow task={task} showOrderControls />
-                        </div>
-                      </div>
-                    );
-                  }
-                  if (slotIdx === mainThreeTasks.length) {
-                    return (
-                      <div
-                        key={`empty-slot-${slotIdx}`}
-                        className="rounded-xl border border-dashed border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] p-3 flex flex-wrap items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 text-xs text-[var(--dl-ink-muted)]">
-                          <span className="w-5 h-5 rounded-md bg-[var(--dl-surface-muted)] flex items-center justify-center font-mono-num text-[11px] font-bold">
-                            {formatDigits(slotIdx + 1, digits)}
-                          </span>
-                          <span>{mainThreeTasks.length === 0 ? t.mainThreeEmpty : (isFa ? 'جایگاه اولویت خالی' : 'Open priority slot')}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {candidateMainThreeTasks.length > 0 && (
-                            <select
-                              aria-label={isFa ? 'انتخاب از کارهای امروز' : 'Pin task from Today'}
-                              value=""
-                              onChange={(e) => {
-                                if (e.target.value) updateTask(e.target.value, { isMainThree: true });
-                              }}
-                              className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2.5 py-1.5 text-xs text-[var(--dl-ink)]"
-                            >
-                              <option value="">{isFa ? 'انتخاب از کارهای امروز...' : 'Pick from Today...'}</option>
-                              {candidateMainThreeTasks.map((c) => (
-                                <option key={c.id} value={c.id}>{c.title}</option>
-                              ))}
-                            </select>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => openQuickAddWithDefaults({ scheduledDate: today })}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>{isFa ? 'جدید' : 'Add'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  }
-                  return null;
-                })}
-              </div>
-            )}
-          </section>
-        );
-      }
-
-      case 'deadlines': {
-        const collapsed = isCollapsed('deadlines');
-        return (
-          <section
-            key="deadlines"
-            className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5"
-          >
-            <div className="flex items-center justify-between mb-3">
-              <button
-                type="button"
-                onClick={() => toggleDashboardModuleCollapsed('deadlines')}
-                aria-expanded={!collapsed}
-                className="flex items-center gap-1.5 text-start"
-              >
-                <CalendarClock className="w-4 h-4 text-[var(--dl-primary-text)]" />
-                <h2 className="text-sm font-bold text-[var(--dl-ink)]">{t.deadlinesTitle}</h2>
-                {collapsed ? <ChevronDown className="w-3.5 h-3.5 text-[var(--dl-ink-subtle)]" /> : <ChevronUp className="w-3.5 h-3.5 text-[var(--dl-ink-subtle)]" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => openPlannerSection('deadlines')}
-                className="text-xs font-medium text-[var(--dl-primary-text)] hover:underline"
-              >
-                {t.deadlinesBtn}
-              </button>
-            </div>
-            {!collapsed && (
-              upcomingDeadlines.length === 0 ? (
-                <p className="text-xs text-[var(--dl-ink-muted)]">{t.noDeadlines}</p>
+          <div className="mt-3.5 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              data-testid="up-next-primary-cta"
+              onClick={handleUpNextAction}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] transition-colors min-h-[38px]"
+            >
+              {upNext.actionKind === 'start_focus' || upNext.actionKind === 'continue' ? (
+                <Play className="w-3.5 h-3.5 fill-current" />
               ) : (
-                <div className="space-y-1.5">
-                  {upcomingDeadlines.map((d) => (
-                    <SwipeableActionRow
-                      key={`${d.kind}-${d.id}`}
-                      testId={`today-deadline-${d.kind}-${d.id}`}
-                      itemLabel={d.title}
-                      onEdit={() => openDetail({ kind: d.kind, id: d.id })}
-                      onDelete={() => {
-                        if (d.kind === 'task') softDeleteTask(d.id);
-                        else if (d.kind === 'plan') deletePlan(d.id);
-                        else deleteProject(d.id);
-                      }}
-                      moreActions={[
-                        {
-                          id: 'duplicate',
-                          label: isFa ? 'کپی' : 'Duplicate',
-                          icon: <Copy className="w-3.5 h-3.5" />,
-                          onSelect: () => {
-                            if (d.kind === 'task') duplicateTask(d.id);
-                            else if (d.kind === 'plan') duplicatePlan(d.id);
-                            else duplicateProject(d.id);
-                          },
-                        },
-                        {
-                          id: 'clear_deadline',
-                          label: isFa ? 'حذف ددلاین' : 'Clear Deadline',
-                          icon: <X className="w-3.5 h-3.5" />,
-                          onSelect: () => {
-                            if (d.kind === 'task') updateTask(d.id, { deadline: null });
-                            else if (d.kind === 'plan') updatePlan(d.id, { deadline: null });
-                            else updateProject(d.id, { deadline: null });
-                          },
-                        },
-                      ]}
-                      surfaceClassName="border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] px-2.5 py-2 hover:border-[var(--dl-primary)] transition-colors"
-                    >
+                <Clock className="w-3.5 h-3.5" />
+              )}
+              <span>{upNext.actionLabel}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (upNext.entityId) {
+                  openDetail({
+                    kind: upNext.entityKind === 'class' ? 'class' : upNext.entityKind === 'medication' ? 'medication' : 'task',
+                    id: upNext.entityId,
+                  });
+                } else {
+                  setActiveTab('timeline');
+                }
+              }}
+              aria-label={isFa ? 'مشاهده جزئیات برنامه بعدی' : 'Open Up Next details'}
+              className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface)]/50 hover:text-[var(--dl-ink)] transition-colors"
+            >
+              <ChevronRight className="w-4 h-4 rtl:rotate-180" />
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  };
+
+  const renderProgressAndWorkload = () => {
+    if (!isModuleVisible('overview')) return null;
+    return (
+      <div className="space-y-2.5">
+        <div className="grid grid-cols-2 gap-3">
+          {/* Daily Progress Card */}
+          <div
+            data-testid="today-progress-widget"
+            className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3.5 flex items-center justify-between gap-2"
+          >
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--dl-ink-muted)] truncate">{t.dailyProgressTitle}</div>
+              <div className="mt-0.5 text-[22px] sm:text-2xl font-bold text-[var(--dl-ink)] tabular-nums leading-tight">
+                {formatDigits(todayProgress.percent, digits)}{pctSign}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--dl-ink-muted)] tabular-nums truncate">
+                {formatDigits(todayProgress.doneCount, digits)} {t.ofWord} {formatDigits(todayProgress.totalActive, digits)} {t.tasksWord}
+              </div>
+            </div>
+            <div className="relative h-12 w-12 shrink-0">
+              <svg viewBox="0 0 48 48" className="h-12 w-12 -rotate-90" aria-hidden="true">
+                <circle
+                  cx="24"
+                  cy="24"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="var(--dl-surface-muted)"
+                  strokeWidth="4.5"
+                />
+                <circle
+                  cx="24"
+                  cy="24"
+                  r={ringRadius}
+                  fill="none"
+                  stroke={todayProgress.percent >= 100 && todayProgress.totalActive > 0 ? 'var(--dl-success)' : 'var(--dl-brand)'}
+                  strokeWidth="4.5"
+                  strokeLinecap="round"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={ringOffset}
+                  className="transition-all duration-300"
+                />
+              </svg>
+            </div>
+          </div>
+
+          {/* Workload Card */}
+          <div
+            data-testid="today-workload-widget"
+            className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3.5 flex flex-col justify-between"
+          >
+            <div>
+              <div className="text-xs font-medium text-[var(--dl-ink-muted)] truncate">{t.capacityLabel}</div>
+              <div className="mt-0.5 text-[22px] sm:text-2xl font-bold text-[var(--dl-ink)] tabular-nums leading-tight">
+                {formatHoursMinutes(workload.totalMinutes, digits, isFa)}
+              </div>
+            </div>
+            <div className="mt-2">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--dl-surface-muted)]">
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${loadPct}%`,
+                    backgroundColor: workload.isOverloaded ? 'var(--dl-danger)' : 'var(--dl-brand)',
+                  }}
+                />
+              </div>
+              <div
+                className={`mt-1.5 text-[11px] tabular-nums truncate ${
+                  workload.isOverloaded ? 'font-semibold text-[var(--dl-danger)]' : 'text-[var(--dl-ink-muted)]'
+                }`}
+              >
+                {workload.isOverloaded
+                  ? `${t.overloadedTag} (+${formatHoursMinutes(overloadedByMinutes, digits, isFa)})`
+                  : `${formatHoursMinutes(availableMinutes, digits, isFa)} ${t.availableSuffix}`}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Time Conflict Notice (only when overlaps exist) */}
+        {timeConflicts.length > 0 && (
+          <div className="flex items-center gap-2 rounded-xl border border-[#E6BFB8] dark:border-[#63322B] bg-[#FFF5F3] dark:bg-[#2E2225] px-3.5 py-2 text-xs text-[var(--dl-danger)]">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span className="truncate">
+              {t.conflictMsg(
+                timeConflicts[0].taskATitle,
+                timeConflicts[0].taskBTitle,
+                formatDigits(timeConflicts[0].overlapMinutes, digits)
+              )}
+            </span>
+          </div>
+        )}
+
+        {/* Compact Collapsible Daily Rollover Banner (only when overdue items exist) */}
+        {overdueTasks.length > 0 && (
+          <div className="rounded-xl border border-[var(--dl-border-soft)] bg-[var(--dl-surface)] px-3 py-1.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setRolloverExpanded((v) => !v)}
+                aria-expanded={rolloverExpanded}
+                className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--dl-danger)] text-start min-w-0 truncate"
+              >
+                <span className="truncate">{t.overdueTitle(formatDigits(overdueTasks.length, digits))}</span>
+                {rolloverExpanded ? <ChevronUp className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
+              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyDailyRollover(overdueTasks.map((tk) => ({ taskId: tk.id, action: 'today' })))
+                  }
+                  className="rounded-lg bg-[var(--dl-brand-tint)] px-2 py-1 text-[11px] font-semibold text-[var(--dl-primary-text)]"
+                >
+                  {t.moveToToday}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyDailyRollover(overdueTasks.map((tk) => ({ taskId: tk.id, action: 'tomorrow' })))
+                  }
+                  className="rounded-lg border border-[var(--dl-border)] px-2 py-1 text-[11px] font-medium text-[var(--dl-ink-muted)]"
+                >
+                  {t.moveToTomorrow}
+                </button>
+              </div>
+            </div>
+            {rolloverExpanded && (
+              <div className="pt-1 border-t border-[var(--dl-border-soft)] space-y-1 max-h-52 overflow-y-auto">
+                {overdueTasks.map((task) => (
+                  <div key={task.id} className="space-y-1">
+                    <TaskRow task={task} variant="flat" compact />
+                    <div className="flex flex-wrap items-center gap-2 ps-8 pb-1 text-[11px]">
                       <button
                         type="button"
-                        onClick={() => openDetail({ kind: d.kind, id: d.id })}
-                        className="w-full flex items-center justify-between gap-2 text-xs text-start"
+                        onClick={() => updateTask(task.id, { scheduledDate: today })}
+                        className="font-semibold text-[var(--dl-primary-text)] hover:underline"
                       >
-                        <span className="font-medium text-[var(--dl-ink)] truncate" dir="auto">{d.title}</span>
-                        <span
-                          className={`shrink-0 tabular-nums ${
-                            d.isOverdue || d.daysRemaining <= 1
-                              ? 'text-[var(--dl-danger)] font-semibold'
-                              : 'text-[var(--dl-ink-muted)]'
-                          }`}
-                        >
-                          {formatDateLabel(d.deadline, preferences.primaryCalendar, digits, false, lang)}
-                        </span>
+                        {t.moveToToday}
                       </button>
-                    </SwipeableActionRow>
-                  ))}
-                </div>
-              )
-            )}
-          </section>
-        );
-      }
-
-      case 'hourly_preview': {
-        const collapsed = isCollapsed('hourly_preview');
-        return (
-          <section
-            key="hourly_preview"
-            className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5"
-          >
-            <div className="flex items-center justify-between mb-3">
-              <button
-                type="button"
-                onClick={() => toggleDashboardModuleCollapsed('hourly_preview')}
-                aria-expanded={!collapsed}
-                className="flex items-center gap-1.5 text-start"
-              >
-                <Clock className="w-4 h-4 text-[var(--dl-primary-text)]" />
-                <h2 className="text-sm font-bold text-[var(--dl-ink)]">{t.scheduleTitle}</h2>
-                {collapsed ? <ChevronDown className="w-3.5 h-3.5 text-[var(--dl-ink-subtle)]" /> : <ChevronUp className="w-3.5 h-3.5 text-[var(--dl-ink-subtle)]" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('timeline')}
-                className="text-xs font-medium text-[var(--dl-primary-text)] hover:underline"
-              >
-                {t.openHourlyBtn}
-              </button>
-            </div>
-            {!collapsed && (
-              hourlyPreviewItems.length === 0 ? (
-                <div className="py-2 space-y-2">
-                  <p className="text-xs text-[var(--dl-ink-muted)]">{t.noTimedTasks}</p>
-                  <button
-                    type="button"
-                    onClick={() => openQuickAddWithDefaults({ scheduledDate: today, startTime: '09:00', endTime: '10:00' })}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--dl-primary-soft-ink)]"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>{isFa ? 'زمان‌بندی کار جدید' : 'Schedule Time Block'}</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {hourlyPreviewItems.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => openDetail({ kind: item.entityKind, id: item.entityId })}
-                      className={`w-full text-start flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs hover:border-[var(--dl-primary)] transition-colors ${
-                        item.done
-                          ? 'border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-subtle)]'
-                          : 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)]'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <span className={`font-medium truncate block ${item.done ? 'line-through' : ''}`} dir="auto">
-                          {item.title}
-                        </span>
-                        {item.meta && (
-                          <span className="text-[11px] text-[var(--dl-ink-muted)]">{item.meta}</span>
-                        )}
-                      </div>
-                      <span className="font-mono-num shrink-0 text-[var(--dl-primary-text)] font-medium">
-                        {formatDigits(item.startTime, digits)}
-                        {item.endTime ? `–${formatDigits(item.endTime, digits)}` : ''}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )
-            )}
-          </section>
-        );
-      }
-
-      case 'tasks':
-        return (
-          <section
-            key="tasks"
-            className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3.5 sm:p-5 space-y-3"
-          >
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-base font-bold text-[var(--dl-ink)]">{t.otherTasksTitle}</h2>
-                  <span className="text-xs text-[var(--dl-ink-muted)] tabular-nums">
-                    {formatDigits(filteredOtherTodayTasks.length, digits)} {t.itemsUnit}
-                  </span>
-                </div>
-
-                {filteredOtherTodayTasks.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectionMode((v) => !v);
-                      setSelectedIds([]);
-                    }}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                      selectionMode
-                        ? 'border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
-                        : 'border-[var(--dl-border)] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
-                    }`}
-                  >
-                    <CheckSquare className="w-3.5 h-3.5" />
-                    <span>{t.bulkModeBtn}</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {/* All | Pending | Done tabs */}
-                <div className="flex items-center rounded-lg bg-[var(--dl-surface-muted)] p-0.5 text-[11px]" role="group" aria-label={isFa ? 'فیلتر وضعیت' : 'Task status filter'}>
-                  {([
-                    { id: 'all', label: t.filterAll },
-                    { id: 'pending', label: t.filterPending },
-                    { id: 'done', label: t.filterDone },
-                  ] as const).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      data-testid={`today-status-filter-${tab.id}`}
-                      onClick={() => setStatusFilter(tab.id)}
-                      className={`rounded-md px-2 py-1 font-medium ${
-                        statusFilter === tab.id ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs' : 'text-[var(--dl-ink-muted)]'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Priority Filter */}
-                <select
-                  aria-label={isFa ? 'فیلتر اولویت' : 'Filter by priority'}
-                  data-testid="today-priority-filter"
-                  value={priorityFilter}
-                  onChange={(e) => setPriorityFilter(e.target.value as 'all' | Priority)}
-                  className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2 py-1 text-xs min-h-[32px]"
-                >
-                  <option value="all">{isFa ? 'همه اولویت‌ها' : 'All flags'}</option>
-                  <option value="urgent">{isFa ? 'فوری (قرمز)' : 'Urgent (Red)'}</option>
-                  <option value="high">{isFa ? 'بالا (قرمز)' : 'High (Red)'}</option>
-                  <option value="medium">{isFa ? 'متوسط (زرد)' : 'Medium (Yellow)'}</option>
-                  <option value="low">{isFa ? 'پایین (آبی)' : 'Low (Blue)'}</option>
-                  <option value="none">{isFa ? 'بدون پرچم' : 'Unflagged'}</option>
-                </select>
-
-                {/* Project Filter */}
-                {activeProjects.length > 0 && (
-                  <select
-                    aria-label={isFa ? 'فیلتر پروژه' : 'Filter by project'}
-                    data-testid="today-project-filter"
-                    value={projectFilter}
-                    onChange={(e) => setProjectFilter(e.target.value)}
-                    className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2 py-1 text-xs min-h-[32px] max-w-[140px]"
-                  >
-                    <option value="all">{isFa ? 'همه پروژه‌ها' : 'All projects'}</option>
-                    <option value="none">{isFa ? 'بدون پروژه' : 'No project'}</option>
-                    {activeProjects.map((pr) => (
-                      <option key={pr.id} value={pr.id}>{pr.title}</option>
-                    ))}
-                  </select>
-                )}
-
-                {/* Non-destructive Sort Mode */}
-                <select
-                  aria-label={t.sortLabel}
-                  data-testid="today-sort-mode"
-                  value={todaySortMode}
-                  onChange={(e) => {
-                    setPendingManualOrderIds(null);
-                    updateViewPreferences({ todaySortMode: e.target.value as TaskSortMode });
-                  }}
-                  className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2 py-1 text-xs min-h-[32px]"
-                >
-                  <option value="priority">{t.sortLabel}: {t.sortPriority}</option>
-                  <option value="manual">{t.sortLabel}: {t.sortManual}</option>
-                  <option value="due_date">{t.sortLabel}: {t.sortDueDate}</option>
-                  <option value="scheduled_time">{t.sortLabel}: {t.sortTime}</option>
-                  <option value="created">{t.sortLabel}: {t.sortCreated}</option>
-                  <option value="alphabetical">{t.sortLabel}: {t.sortAlpha}</option>
-                </select>
-
-                <select
-                  aria-label={isFa ? 'نمایش کارهای تکمیل‌شده' : 'Completed tasks visibility'}
-                  data-testid="today-completed-visibility"
-                  value={completedVisibility}
-                  onChange={(e) => updateViewPreferences({ completedVisibility: e.target.value as CompletedVisibility })}
-                  className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-2 py-1 text-xs min-h-[32px]"
-                >
-                  <option value="show_all">{isFa ? 'نمایش همه' : 'Show all'}</option>
-                  <option value="hide_completed">{isFa ? 'مخفی‌سازی تکمیل‌شده‌ها' : 'Hide completed'}</option>
-                  <option value="collapse_completed">{isFa ? 'بستن تکمیل‌شده‌ها' : 'Collapse completed'}</option>
-                  <option value="completed_only">{isFa ? 'فقط تکمیل‌شده‌ها' : 'Completed only'}</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Non-destructive priority sort confirmation prompt on drag-drop */}
-            {pendingManualOrderIds && (
-              <div
-                data-testid="manual-sort-confirm-banner"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] px-3.5 py-2.5 text-xs"
-              >
-                <span className="font-medium text-[var(--dl-primary-soft-ink)]">
-                  {isFa
-                    ? 'برای ذخیره ترتیب دستی بدون تغییر اولویت کارها، حالت مرتب‌سازی به «دستی» تغییر کند؟'
-                    : 'Switch sort mode to Manual to keep this drag order without changing task priority flags?'}
-                </span>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      updateViewPreferences({ todaySortMode: 'manual' });
-                      reorderTasksDrag(pendingManualOrderIds);
-                      setPendingManualOrderIds(null);
-                    }}
-                    className="rounded-lg bg-[var(--dl-primary)] px-3 py-1.5 font-semibold text-white"
-                  >
-                    {isFa ? 'بله، مرتب‌سازی دستی' : 'Switch to Manual'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPendingManualOrderIds(null)}
-                    className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2.5 py-1.5 text-[var(--dl-ink-muted)]"
-                  >
-                    {isFa ? 'انصراف' : 'Keep Priority'}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {selectionMode && selectedIds.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--dl-primary)] bg-[var(--dl-primary-soft)] px-3 py-2 text-xs">
-                <span className="font-semibold text-[var(--dl-primary-soft-ink)] tabular-nums">
-                  {formatDigits(selectedIds.length, digits)} {t.itemsUnit}
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      bulkUpdateTasks(selectedIds, { status: 'done' });
-                      setSelectedIds([]);
-                      setSelectionMode(false);
-                    }}
-                    className="rounded-md bg-[var(--dl-primary)] px-2.5 py-1 font-medium text-white"
-                  >
-                    {t.bulkComplete}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      bulkUpdateTasks(selectedIds, { scheduledDate: tomorrow });
-                      setSelectedIds([]);
-                      setSelectionMode(false);
-                    }}
-                    className="rounded-md border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2.5 py-1 font-medium text-[var(--dl-ink)]"
-                  >
-                    {t.bulkTomorrow}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      selectedIds.forEach((id) => softDeleteTask(id));
-                      setSelectedIds([]);
-                      setSelectionMode(false);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#E6BFB8] bg-[var(--dl-surface)] px-2.5 py-1 font-medium text-[var(--dl-danger)]"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    {t.bulkDelete}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {filteredOtherTodayTasks.length === 0 ? (
-              <div className="py-5 text-center space-y-2">
-                <p className="text-xs text-[var(--dl-ink-muted)]">{t.otherTasksEmpty}</p>
-                <div className="flex items-center justify-center gap-2">
-                  {(priorityFilter !== 'all' || projectFilter !== 'all' || statusFilter !== 'all') && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStatusFilter('all');
-                        setPriorityFilter('all');
-                        setProjectFilter('all');
-                      }}
-                      className="rounded-lg border border-[var(--dl-border)] px-3 py-1.5 text-xs font-medium text-[var(--dl-ink)]"
-                    >
-                      {isFa ? 'پاک‌کردن فیلترها' : 'Clear filters'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => openQuickAddWithDefaults({ scheduledDate: today })}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--dl-primary-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--dl-primary-soft-ink)]"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>{isFa ? 'افزودن کار جدید' : 'Quick Add Task'}</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {filteredOtherTodayTasks.map((task) => (
-                  <TaskRow
-                    key={task.id}
-                    task={task}
-                    showOrderControls
-                    draggableRow
-                    isDragTarget={dragOverTaskId === task.id && draggingTaskId !== task.id}
-                    onDragStartRow={(id) => setDraggingTaskId(id)}
-                    onDragOverRow={(e, id) => {
-                      e.preventDefault();
-                      if (dragOverTaskId !== id) setDragOverTaskId(id);
-                    }}
-                    onDropRow={(id) => handleDropTask(id)}
-                    selectionMode={selectionMode}
-                    selected={selectedIds.includes(task.id)}
-                    onToggleSelect={toggleSelectId}
-                  />
+                      <span className="text-[var(--dl-border)]">·</span>
+                      <button
+                        type="button"
+                        onClick={() => updateTask(task.id, { scheduledDate: tomorrow })}
+                        className="text-[var(--dl-ink-muted)] hover:underline"
+                      >
+                        {t.moveToTomorrow}
+                      </button>
+                      <span className="text-[var(--dl-border)]">·</span>
+                      <button
+                        type="button"
+                        onClick={() => updateTask(task.id, { scheduledDate: null, bucket: 'inbox' })}
+                        className="text-[var(--dl-ink-muted)] hover:underline"
+                      >
+                        {t.moveToInbox}
+                      </button>
+                      <span className="text-[var(--dl-border)]">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setTaskStatus(task.id, 'wont_do')}
+                        className="text-[var(--dl-ink-muted)] hover:underline"
+                      >
+                        {t.wontDoBtn}
+                      </button>
+                    </div>
+                  </div>
                 ))}
               </div>
             )}
-
-            {collapsedDoneTodayTasks.length > 0 && (
-              <div className="pt-2 border-t border-[var(--dl-border-soft)]">
-                <button
-                  type="button"
-                  onClick={() => setShowCollapsedDone((v) => !v)}
-                  className="text-xs font-semibold text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)] flex items-center gap-1.5"
-                >
-                  <span>
-                    {showCollapsedDone
-                      ? isFa ? 'مخفی کردن تکمیل‌شده‌ها' : 'Hide completed'
-                      : isFa
-                        ? `نمایش ${formatDigits(collapsedDoneTodayTasks.length, digits)} مورد تکمیل‌شده`
-                        : `Show ${formatDigits(collapsedDoneTodayTasks.length, digits)} completed`}
-                  </span>
-                </button>
-                {showCollapsedDone && (
-                  <div className="mt-2 space-y-2">
-                    {collapsedDoneTodayTasks.map((task) => (
-                      <TaskRow key={task.id} task={task} compact />
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-        );
-
-      case 'habits': {
-        const collapsed = isCollapsed('habits');
-        return (
-          <section
-            key="habits"
-            className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5"
-          >
-            <div className="flex items-center justify-between mb-3">
-              <button
-                type="button"
-                onClick={() => toggleDashboardModuleCollapsed('habits')}
-                aria-expanded={!collapsed}
-                className="flex items-center gap-1.5 hover:text-[var(--dl-primary-text)]"
-              >
-                <Flame className="w-4 h-4 text-[var(--dl-success)]" />
-                <h2 className="text-sm font-bold text-[var(--dl-ink)]">{t.habitsTitle}</h2>
-                {collapsed ? <ChevronDown className="w-3.5 h-3.5 text-[var(--dl-ink-subtle)]" /> : <ChevronUp className="w-3.5 h-3.5 text-[var(--dl-ink-subtle)]" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => openPlannerSection('habits')}
-                className="text-xs text-[var(--dl-ink-muted)] hover:text-[var(--dl-primary-text)] tabular-nums"
-              >
-                {formatDigits(
-                  activeHabits.filter((h) => computeHabitStats(h, habitLogs, today).todayCompleted).length,
-                  digits
-                )}
-                /{formatDigits(activeHabits.length, digits)}
-              </button>
-            </div>
-            {!collapsed && (
-              <div className="space-y-2">
-                {activeHabits.map((habit) => {
-                  const stats = computeHabitStats(habit, habitLogs, today);
-                  const habitMoreActions = [
-                    {
-                      id: 'duplicate',
-                      label: isFa ? 'کپی عادت' : 'Duplicate',
-                      icon: <Copy className="w-3.5 h-3.5" />,
-                      onSelect: () => duplicateHabit(habit.id),
-                    },
-                    {
-                      id: 'rest',
-                      label: stats.todayIsRest
-                        ? isFa ? 'لغو روز استراحت' : 'Unmark Rest Day'
-                        : isFa ? 'ثبت روز استراحت' : 'Rest Day',
-                      icon: <Coffee className="w-3.5 h-3.5" />,
-                      onSelect: () => toggleHabitRestDay(habit.id, today),
-                    },
-                  ];
-
-                  if (habit.habitType === 'numeric' || habit.habitType === 'duration') {
-                    const isDuration = habit.habitType === 'duration';
-                    const stepAmount = isDuration ? 5 : 1;
-                    const unitLabel = isDuration ? (habit.unit || t.minUnit) : habit.unit;
-                    const target = habit.targetValue ?? (isDuration ? 20 : 1);
-                    const pct = Math.min(100, Math.round((stats.todayValue / Math.max(1, target)) * 100));
-                    return (
-                      <SwipeableActionRow
-                        key={habit.id}
-                        testId={`today-habit-${habit.id}`}
-                        itemLabel={habit.title}
-                        onEdit={() => openDetail({ kind: 'habit', id: habit.id })}
-                        onDelete={() => deleteHabit(habit.id)}
-                        moreActions={habitMoreActions}
-                        surfaceClassName="border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs min-h-[44px] space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openDetail({ kind: 'habit', id: habit.id })}
-                            className="min-w-0 flex-1 text-start hover:text-[var(--dl-primary-text)]"
-                          >
-                            <div className="font-medium text-[var(--dl-ink)] truncate">{habit.title}</div>
-                            <div className="text-[11px] text-[var(--dl-ink-muted)] tabular-nums">
-                              {formatDigits(stats.todayValue, digits)} / {formatDigits(target, digits)} {unitLabel}
-                              {stats.currentStreak > 0 && ` · ${formatDigits(stats.currentStreak, digits)}d`}
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => logHabitNumericValue(habit.id, today, stats.todayValue + stepAmount)}
-                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold transition-colors shrink-0 ${
-                              stats.todayCompleted
-                                ? 'bg-[var(--dl-success)] text-white'
-                                : 'bg-[var(--dl-primary-soft)] text-[var(--dl-primary-soft-ink)]'
-                            }`}
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>{formatDigits(stepAmount, digits)}{isDuration ? 'm' : ''}</span>
-                          </button>
-                        </div>
-                        <div className="h-1 w-full rounded-full bg-[var(--dl-surface-muted)] overflow-hidden">
-                          <div
-                            className="h-full rounded-full transition-all"
-                            style={{ width: `${pct}%`, backgroundColor: stats.todayCompleted ? 'var(--dl-success)' : 'var(--dl-primary)' }}
-                          />
-                        </div>
-                      </SwipeableActionRow>
-                    );
-                  }
-
-                  return (
-                    <SwipeableActionRow
-                      key={habit.id}
-                      testId={`today-habit-${habit.id}`}
-                      itemLabel={habit.title}
-                      onEdit={() => openDetail({ kind: 'habit', id: habit.id })}
-                      onDelete={() => deleteHabit(habit.id)}
-                      moreActions={habitMoreActions}
-                      surfaceClassName={`w-full flex items-center justify-between gap-2 border px-3 py-2 text-xs transition-colors min-h-[44px] ${
-                        stats.todayCompleted
-                          ? 'border-[#B9D1B3] dark:border-[#2E4D3E] bg-[#E8F3EC] dark:bg-[#16271F] text-[#224A34] dark:text-[#8CD1AC] font-medium'
-                          : 'border-[var(--dl-border)] bg-[var(--dl-surface)] text-[var(--dl-ink)] hover:bg-[var(--dl-surface-subtle)]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => openDetail({ kind: 'habit', id: habit.id })}
-                        className="min-w-0 flex-1 text-start truncate hover:underline"
-                      >
-                        {habit.title}
-                        {stats.currentStreak > 0 && (
-                          <span className="ms-2 text-[11px] opacity-75 tabular-nums">
-                            · {formatDigits(stats.currentStreak, digits)}d
-                          </span>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleHabitForDate(habit.id, today)}
-                        aria-pressed={stats.todayCompleted}
-                        aria-label={habit.title}
-                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${
-                          stats.todayCompleted
-                            ? 'border-[var(--dl-success)] bg-[var(--dl-success)] text-white'
-                            : 'border-[var(--dl-ink-subtle)] bg-[var(--dl-surface)]'
-                        }`}
-                      >
-                        {stats.todayCompleted && <Check className="w-3.5 h-3.5" />}
-                      </button>
-                    </SwipeableActionRow>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        );
-      }
-
-      case 'classes':
-        return renderClassesCard();
-
-      case 'health_meds':
-        return renderHealthMedsCard();
-
-      case 'schedule_health':
-        return (
-          <div key="schedule_health" className="space-y-6">
-            {renderClassesCard()}
-            {renderHealthMedsCard()}
           </div>
-        );
-
-      default:
-        return null;
-    }
+        )}
+      </div>
+    );
   };
 
-  const mainIds = new Set(['overview', 'priorities', 'tasks']);
-  const mainModules = orderedModules.filter((m) => mainIds.has(m.id));
-  const sideModules = orderedModules.filter((m) => !mainIds.has(m.id));
+  const renderMyTasksSection = () => {
+    if (!isModuleVisible('tasks')) return null;
+    const hasActiveFilter = statusFilter !== 'all' || priorityFilter !== 'all' || projectFilter !== 'all';
+
+    return (
+      <section data-testid="today-my-tasks" className="space-y-1.5">
+        {/* Section Header: My tasks + remaining count + Filter & More icons */}
+        <div className="flex items-center justify-between gap-2 pb-1">
+          <div className="flex items-baseline gap-2.5 min-w-0">
+            <h2 className="text-[18px] font-bold text-[var(--dl-ink)] tracking-tight">{t.myTasksTitle}</h2>
+            <span className="text-xs text-[var(--dl-ink-muted)] tabular-nums whitespace-nowrap">
+              {formatDigits(remainingTasksCount, digits)} {t.remainingSuffix}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            {/* Filter & Sort Popover */}
+            <div className="relative" ref={filterMenuRef}>
+              <button
+                type="button"
+                data-testid="today-filter-toggle"
+                onClick={() => {
+                  setFilterMenuOpen((v) => !v);
+                  setMoreMenuOpen(false);
+                }}
+                aria-label={isFa ? 'فیلتر و مرتب‌سازی کارها' : 'Filter and sort tasks'}
+                aria-expanded={filterMenuOpen}
+                className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
+                  filterMenuOpen || hasActiveFilter
+                    ? 'bg-[var(--dl-brand-tint)] text-[var(--dl-primary-text)]'
+                    : 'text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)] hover:text-[var(--dl-ink)]'
+                }`}
+              >
+                <ListFilter className="w-[18px] h-[18px]" />
+                {hasActiveFilter && (
+                  <span className="absolute top-1.5 end-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dl-brand)]" />
+                )}
+              </button>
+
+              {filterMenuOpen && (
+                <div
+                  role="dialog"
+                  aria-label={isFa ? 'فیلتر و مرتب‌سازی' : 'Filter & Sort'}
+                  className="absolute end-0 top-10 z-30 w-64 rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3 shadow-xl space-y-3 text-xs"
+                >
+                  <div>
+                    <div className="text-[11px] font-semibold text-[var(--dl-ink-muted)] mb-1">
+                      {isFa ? 'وضعیت' : 'Status'}
+                    </div>
+                    <div className="grid grid-cols-3 rounded-lg bg-[var(--dl-surface-muted)] p-0.5">
+                      {([
+                        { id: 'all', label: t.filterAll },
+                        { id: 'pending', label: t.filterPending },
+                        { id: 'done', label: t.filterDone },
+                      ] as const).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          data-testid={`today-status-filter-${tab.id}`}
+                          onClick={() => setStatusFilter(tab.id)}
+                          className={`rounded-md py-1 font-medium ${
+                            statusFilter === tab.id ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs' : 'text-[var(--dl-ink-muted)]'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--dl-ink-muted)] mb-1">
+                      {t.sortLabel}
+                    </label>
+                    <select
+                      aria-label={t.sortLabel}
+                      data-testid="today-sort-mode"
+                      value={todaySortMode}
+                      onChange={(e) => {
+                        setPendingManualOrderIds(null);
+                        updateViewPreferences({ todaySortMode: e.target.value as TaskSortMode });
+                      }}
+                      className="w-full rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="priority">{t.sortPriority}</option>
+                      <option value="manual">{t.sortManual}</option>
+                      <option value="due_date">{t.sortDueDate}</option>
+                      <option value="scheduled_time">{t.sortTime}</option>
+                      <option value="created">{t.sortCreated}</option>
+                      <option value="alphabetical">{t.sortAlpha}</option>
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[var(--dl-ink-muted)] mb-1">
+                        {isFa ? 'اولویت' : 'Priority'}
+                      </label>
+                      <select
+                        aria-label={isFa ? 'فیلتر اولویت' : 'Filter by priority'}
+                        data-testid="today-priority-filter"
+                        value={priorityFilter}
+                        onChange={(e) => setPriorityFilter(e.target.value as 'all' | Priority)}
+                        className="w-full rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2 py-1.5 text-xs"
+                      >
+                        <option value="all">{isFa ? 'همه' : 'All'}</option>
+                        <option value="urgent">{isFa ? 'فوری' : 'Urgent'}</option>
+                        <option value="high">{isFa ? 'بالا' : 'High'}</option>
+                        <option value="medium">{isFa ? 'متوسط' : 'Medium'}</option>
+                        <option value="low">{isFa ? 'پایین' : 'Low'}</option>
+                        <option value="none">{isFa ? 'بدون پرچم' : 'None'}</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[var(--dl-ink-muted)] mb-1">
+                        {isFa ? 'پروژه' : 'Project'}
+                      </label>
+                      <select
+                        aria-label={isFa ? 'فیلتر پروژه' : 'Filter by project'}
+                        data-testid="today-project-filter"
+                        value={projectFilter}
+                        onChange={(e) => setProjectFilter(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2 py-1.5 text-xs"
+                      >
+                        <option value="all">{isFa ? 'همه' : 'All'}</option>
+                        <option value="none">{isFa ? 'بدون پروژه' : 'None'}</option>
+                        {activeProjects.map((pr) => (
+                          <option key={pr.id} value={pr.id}>{pr.title}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--dl-ink-muted)] mb-1">
+                      {isFa ? 'کارهای تکمیل‌شده' : 'Completed tasks'}
+                    </label>
+                    <select
+                      aria-label={isFa ? 'نمایش کارهای تکمیل‌شده' : 'Completed tasks visibility'}
+                      data-testid="today-completed-visibility"
+                      value={completedVisibility}
+                      onChange={(e) => updateViewPreferences({ completedVisibility: e.target.value as CompletedVisibility })}
+                      className="w-full rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="collapse_completed">{isFa ? 'بسته در پایین لیست' : 'Collapse completed'}</option>
+                      <option value="show_all">{isFa ? 'نمایش همه' : 'Show all'}</option>
+                      <option value="hide_completed">{isFa ? 'مخفی‌سازی کامل' : 'Hide completed'}</option>
+                      <option value="completed_only">{isFa ? 'فقط تکمیل‌شده‌ها' : 'Completed only'}</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* More (...) Actions Popover */}
+            <div className="relative" ref={moreMenuRef}>
+              <button
+                type="button"
+                data-testid="today-tasks-more-btn"
+                onClick={() => {
+                  setMoreMenuOpen((v) => !v);
+                  setFilterMenuOpen(false);
+                }}
+                aria-label={isFa ? 'اقدامات بیشتر کارها' : 'More task actions'}
+                aria-expanded={moreMenuOpen}
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)] hover:text-[var(--dl-ink)] transition-colors"
+              >
+                <MoreHorizontal className="w-[18px] h-[18px]" />
+              </button>
+
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute end-0 top-10 z-30 w-52 rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-1.5 shadow-xl space-y-0.5 text-xs"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setSelectionMode((v) => !v);
+                      setSelectedIds([]);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-start text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    <span>{selectionMode ? (isFa ? 'خروج از انتخاب گروهی' : 'Exit Select Mode') : t.bulkModeBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="today-smart-schedule-btn"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      openSmartSchedulePreview();
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-start text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>{t.smartLayoutBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="customize-home-btn"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setCustomizeHomeOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-start text-[var(--dl-ink)] hover:bg-[var(--dl-surface-muted)]"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>{t.customizeHome}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Non-destructive priority sort confirmation prompt on drag-drop */}
+        {pendingManualOrderIds && (
+          <div
+            data-testid="manual-sort-confirm-banner"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--dl-brand)] bg-[var(--dl-brand-tint)] px-3.5 py-2.5 text-xs"
+          >
+            <span className="font-medium text-[var(--dl-ink)]">
+              {isFa
+                ? 'برای ذخیره ترتیب دستی بدون تغییر اولویت کارها، حالت مرتب‌سازی به «دستی» تغییر کند؟'
+                : 'Switch sort mode to Manual to keep this drag order?'}
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  updateViewPreferences({ todaySortMode: 'manual' });
+                  reorderTasksDrag(pendingManualOrderIds);
+                  setPendingManualOrderIds(null);
+                }}
+                className="rounded-lg bg-[var(--dl-accent)] px-3 py-1.5 font-semibold text-[var(--dl-accent-ink)]"
+              >
+                {isFa ? 'بله، مرتب‌سازی دستی' : 'Switch to Manual'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingManualOrderIds(null)}
+                className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2.5 py-1.5 text-[var(--dl-ink-muted)]"
+              >
+                {isFa ? 'انصراف' : 'Cancel'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Bulk Selection Toolbar */}
+        {selectionMode && selectedIds.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--dl-brand)] bg-[var(--dl-brand-tint)] px-3 py-2 text-xs">
+            <span className="font-semibold text-[var(--dl-ink)] tabular-nums">
+              {formatDigits(selectedIds.length, digits)} {t.itemsUnit}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  bulkUpdateTasks(selectedIds, { status: 'done' });
+                  setSelectedIds([]);
+                  setSelectionMode(false);
+                }}
+                className="rounded-md bg-[var(--dl-accent)] px-2.5 py-1 font-medium text-[var(--dl-accent-ink)]"
+              >
+                {t.bulkComplete}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  bulkUpdateTasks(selectedIds, { scheduledDate: tomorrow });
+                  setSelectedIds([]);
+                  setSelectionMode(false);
+                }}
+                className="rounded-md border border-[var(--dl-border)] bg-[var(--dl-surface)] px-2.5 py-1 font-medium text-[var(--dl-ink)]"
+              >
+                {t.bulkTomorrow}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  selectedIds.forEach((id) => softDeleteTask(id));
+                  setSelectedIds([]);
+                  setSelectionMode(false);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-[#E6BFB8] bg-[var(--dl-surface)] px-2.5 py-1 font-medium text-[var(--dl-danger)]"
+              >
+                <Trash2 className="w-3 h-3" />
+                {t.bulkDelete}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Integrated PINNED PRIORITIES (Top 3) — NEVER duplicated below */}
+        {mainThreeTasks.length > 0 && statusFilter !== 'done' && (
+          <div className="pt-1">
+            <div className="flex items-center gap-1.5 px-1 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--dl-ink-muted)]">
+              <Pin className="w-3 h-3 text-[var(--dl-brand)]" />
+              <span>{t.pinnedPrioritiesLabel}</span>
+            </div>
+            <div>
+              {mainThreeTasks.map((task) => (
+                <TaskRow
+                  key={task.id}
+                  task={task}
+                  variant="flat"
+                  draggableRow
+                  isDragTarget={dragOverTaskId === task.id && draggingTaskId !== task.id}
+                  onDragStartRow={(id) => setDraggingTaskId(id)}
+                  onDragOverRow={(e, id) => {
+                    e.preventDefault();
+                    if (dragOverTaskId !== id) setDragOverTaskId(id);
+                  }}
+                  onDropRow={(id) => handleDropTask(id)}
+                  selectionMode={selectionMode}
+                  selected={selectedIds.includes(task.id)}
+                  onToggleSelect={toggleSelectId}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Remaining Today Tasks (Flat Hairline Rows) */}
+        {filteredOtherTodayTasks.length > 0 ? (
+          <div>
+            {filteredOtherTodayTasks.map((task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                variant="flat"
+                draggableRow
+                isDragTarget={dragOverTaskId === task.id && draggingTaskId !== task.id}
+                onDragStartRow={(id) => setDraggingTaskId(id)}
+                onDragOverRow={(e, id) => {
+                  e.preventDefault();
+                  if (dragOverTaskId !== id) setDragOverTaskId(id);
+                }}
+                onDropRow={(id) => handleDropTask(id)}
+                selectionMode={selectionMode}
+                selected={selectedIds.includes(task.id)}
+                onToggleSelect={toggleSelectId}
+              />
+            ))}
+          </div>
+        ) : (
+          mainThreeTasks.length === 0 && (
+            <div className="py-4 text-center space-y-2 border-b border-[var(--dl-border-soft)]">
+              <p className="text-xs text-[var(--dl-ink-muted)]">{t.otherTasksEmpty}</p>
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setPriorityFilter('all');
+                    setProjectFilter('all');
+                  }}
+                  className="rounded-lg border border-[var(--dl-border)] px-3 py-1 text-xs font-medium text-[var(--dl-ink)]"
+                >
+                  {isFa ? 'پاک‌کردن فیلترها' : 'Clear filters'}
+                </button>
+              )}
+            </div>
+          )
+        )}
+
+        {/* Inline + Add task row */}
+        <div className="border-b border-[var(--dl-border-soft)] py-2 px-1">
+          {inlineAdding ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleInlineAddTask();
+              }}
+              className="flex items-center gap-2"
+            >
+              <Plus className="w-4 h-4 text-[var(--dl-primary-text)] shrink-0" />
+              <input
+                type="text"
+                autoFocus
+                data-testid="today-inline-add-input"
+                value={inlineTaskTitle}
+                onChange={(e) => setInlineTaskTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setInlineAdding(false);
+                    setInlineTaskTitle('');
+                  }
+                }}
+                placeholder={isFa ? 'عنوان کار جدید برای امروز...' : 'Task title for today...'}
+                className="flex-1 min-w-0 bg-transparent text-sm text-[var(--dl-ink)] placeholder:text-[var(--dl-ink-subtle)] focus:outline-none py-1"
+              />
+              <button
+                type="submit"
+                data-testid="today-inline-add-submit"
+                className="rounded-lg bg-[var(--dl-accent)] px-3 py-1 text-xs font-semibold text-[var(--dl-accent-ink)]"
+              >
+                {isFa ? 'افزودن' : 'Add'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInlineAdding(false);
+                  setInlineTaskTitle('');
+                }}
+                aria-label={isFa ? 'لغو' : 'Cancel'}
+                className="p-1 text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              data-testid="today-inline-add-btn"
+              onClick={() => setInlineAdding(true)}
+              className="w-full flex items-center gap-2.5 py-1 text-start text-sm font-medium text-[var(--dl-primary-text)] hover:opacity-80 transition-opacity"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>{t.addTaskInline}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Collapsible Completed disclosure (collapsed by default) */}
+        {collapsedDoneTodayTasks.length > 0 && (
+          <div className="border-b border-[var(--dl-border-soft)] py-2 px-1">
+            <button
+              type="button"
+              data-testid="today-completed-disclosure"
+              aria-expanded={showCollapsedDone}
+              onClick={() => setShowCollapsedDone((v) => !v)}
+              className="w-full flex items-center justify-between py-1 text-xs font-medium text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]"
+            >
+              <span className="tabular-nums">
+                {t.completedWord} · {formatDigits(collapsedDoneTodayTasks.length, digits)} {t.tasksWord}
+              </span>
+              {showCollapsedDone ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+            {showCollapsedDone && (
+              <div className="mt-1">
+                {collapsedDoneTodayTasks.map((task) => (
+                  <TaskRow key={task.id} task={task} variant="flat" compact />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    );
+  };
+
+  const renderDeadlinesSection = () => {
+    if (!isModuleVisible('deadlines')) return null;
+    return (
+      <section data-testid="today-deadlines" className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[18px] font-bold text-[var(--dl-ink)] tracking-tight">{t.deadlinesTitle}</h2>
+          <button
+            type="button"
+            onClick={() => openPlannerSection('deadlines')}
+            className="inline-flex items-center gap-0.5 text-xs font-medium text-[var(--dl-ink-muted)] hover:text-[var(--dl-primary-text)]"
+          >
+            <span>{t.deadlinesBtn}</span>
+            <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
+          </button>
+        </div>
+
+        {upcomingDeadlines.length === 0 ? (
+          <p className="text-xs text-[var(--dl-ink-muted)] py-1">{t.noDeadlines}</p>
+        ) : (
+          <div className="space-y-1.5">
+            {upcomingDeadlines.map((d) => {
+              const chip = getDateChipParts(d.deadline, digits, isFa);
+              const urgent = d.isOverdue || d.daysRemaining <= 2;
+              const urgencyLabel = d.isOverdue
+                ? isFa
+                  ? `${formatDigits(Math.abs(d.daysRemaining), digits)} روز گذشته`
+                  : `${formatDigits(Math.abs(d.daysRemaining), digits)}d overdue`
+                : t.inDaysLabel(formatDigits(d.daysRemaining, digits));
+              return (
+                <SwipeableActionRow
+                  key={`${d.kind}-${d.id}`}
+                  testId={`today-deadline-${d.kind}-${d.id}`}
+                  itemLabel={d.title}
+                  onEdit={() => openDetail({ kind: d.kind, id: d.id })}
+                  onDelete={() => {
+                    if (d.kind === 'task') softDeleteTask(d.id);
+                    else if (d.kind === 'plan') deletePlan(d.id);
+                    else deleteProject(d.id);
+                  }}
+                  moreActions={[
+                    {
+                      id: 'duplicate',
+                      label: isFa ? 'کپی' : 'Duplicate',
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        if (d.kind === 'task') duplicateTask(d.id);
+                        else if (d.kind === 'plan') duplicatePlan(d.id);
+                        else duplicateProject(d.id);
+                      },
+                    },
+                    {
+                      id: 'clear_deadline',
+                      label: isFa ? 'حذف ددلاین' : 'Clear Deadline',
+                      icon: <X className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        if (d.kind === 'task') updateTask(d.id, { deadline: null });
+                        else if (d.kind === 'plan') updatePlan(d.id, { deadline: null });
+                        else updateProject(d.id, { deadline: null });
+                      },
+                    },
+                  ]}
+                  surfaceClassName="border-b border-[var(--dl-border-soft)] bg-transparent px-1 py-2 hover:bg-[var(--dl-surface-subtle)]/70 transition-colors rounded-none"
+                >
+                  <button
+                    type="button"
+                    onClick={() => openDetail({ kind: d.kind, id: d.id })}
+                    className="w-full flex items-center justify-between gap-3 text-start"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="h-11 w-11 shrink-0 rounded-xl bg-[var(--dl-surface-muted)] flex flex-col items-center justify-center leading-none">
+                        <span className="text-[9px] font-bold tracking-wider text-[var(--dl-ink-muted)]">{chip.month}</span>
+                        <span className="mt-0.5 text-sm font-bold font-mono-num text-[var(--dl-ink)]">{chip.day}</span>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-[var(--dl-ink)] truncate" dir="auto">
+                          {d.title}
+                        </div>
+                        <div className={`mt-0.5 text-xs tabular-nums ${urgent ? 'font-medium text-[var(--dl-danger)]' : 'text-[var(--dl-ink-muted)]'}`}>
+                          {urgencyLabel}
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-[var(--dl-ink-subtle)] shrink-0 rtl:rotate-180" />
+                  </button>
+                </SwipeableActionRow>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+  };
+
+  const renderHourlyStripSection = () => {
+    if (!isModuleVisible('hourly_preview') || !hourlyWindow) return null;
+    return (
+      <section data-testid="today-hourly-strip" className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[18px] font-bold text-[var(--dl-ink)] tracking-tight">{t.scheduleTitle}</h2>
+          <button
+            type="button"
+            data-testid="today-open-hourly-btn"
+            onClick={() => setActiveTab('timeline')}
+            className="inline-flex items-center gap-0.5 text-xs font-medium text-[var(--dl-ink-muted)] hover:text-[var(--dl-primary-text)]"
+          >
+            <span>{t.fullScheduleBtn}</span>
+            <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          {/* 30-min ruler ticks */}
+          <div className="flex items-center justify-between px-0.5 text-[11px] font-mono-num text-[var(--dl-ink-muted)]">
+            {hourlyWindow.ticks.map((tk) => (
+              <span key={tk.minutes}>{formatDigits(tk.label, digits)}</span>
+            ))}
+          </div>
+
+          {/* Compact horizontal schedule bar */}
+          <div className="relative h-10 w-full rounded-xl bg-[var(--dl-surface-muted)]/60 overflow-hidden flex items-stretch gap-1 p-1">
+            {hourlyWindow.segments.map((seg) => {
+              if (seg.kind === 'free') {
+                return (
+                  <button
+                    key={seg.id}
+                    type="button"
+                    onClick={() => setActiveTab('timeline')}
+                    title={isFa ? 'زمان آزاد — باز کردن تایم‌لاین' : 'Free window — Open Hourly Timeline'}
+                    style={{ width: `${Math.max(8, seg.widthPercent)}%` }}
+                    className="h-full rounded-lg bg-[var(--dl-surface-muted)] px-2 text-[11px] font-medium text-[var(--dl-ink-muted)] flex items-center truncate hover:opacity-85 transition-opacity"
+                  >
+                    {seg.widthPercent >= 16 ? <span className="truncate">{t.freeLabel}</span> : null}
+                  </button>
+                );
+              }
+              return (
+                <button
+                  key={seg.id}
+                  type="button"
+                  onClick={() => {
+                    if (seg.entityId && seg.entityKind) {
+                      openDetail({ kind: seg.entityKind, id: seg.entityId });
+                    } else {
+                      setActiveTab('timeline');
+                    }
+                  }}
+                  style={{ width: `${Math.max(14, seg.widthPercent)}%` }}
+                  className={`h-full rounded-lg px-2.5 text-xs font-semibold flex items-center gap-1.5 truncate transition-opacity ${
+                    seg.done
+                      ? 'bg-[var(--dl-brand)]/55 text-white line-through'
+                      : 'bg-[var(--dl-brand)] text-white shadow-xs hover:opacity-95'
+                  }`}
+                >
+                  <Calendar className="w-3.5 h-3.5 shrink-0 opacity-90" />
+                  <span className="truncate" dir="auto">{seg.title}</span>
+                </button>
+              );
+            })}
+
+            {hourlyWindow.nowPercent !== null && (
+              <div
+                aria-hidden="true"
+                style={{ insetInlineStart: `${hourlyWindow.nowPercent}%` }}
+                className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-[var(--dl-danger)]/85"
+              >
+                <span className="absolute -top-0.5 -start-[3px] h-2 w-2 rounded-full bg-[var(--dl-danger)]" />
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+    );
+  };
+
+  const renderDailyOverviewSection = () => {
+    if (overviewGridItems.length === 0) return null;
+    return (
+      <section data-testid="today-daily-overview" className="space-y-2.5">
+        <h2 className="text-[18px] font-bold text-[var(--dl-ink)] tracking-tight">{t.dailyOverviewTitle}</h2>
+        <div className="grid grid-cols-2 gap-2.5">
+          {overviewGridItems.map((card) => {
+            const Icon = card.icon;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                data-testid={`daily-overview-${card.id}`}
+                onClick={card.onClick}
+                className="group flex items-center justify-between gap-2 rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-3 text-start hover:border-[var(--dl-brand)] transition-colors min-h-[62px]"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--dl-brand-tint)] text-[var(--dl-primary-text)] dark:text-[var(--dl-brand)]">
+                    <Icon className="w-[18px] h-[18px]" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[var(--dl-ink)] truncate">{card.title}</div>
+                    <div className="text-[11px] text-[var(--dl-ink-muted)] truncate tabular-nums">{card.subtitle}</div>
+                  </div>
+                </div>
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--dl-ink-subtle)] shrink-0 rtl:rotate-180" />
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    );
+  };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* Desktop Top Editorial Header */}
+      <div className="hidden md:flex items-center justify-between pb-1">
+        <h1 className="font-editorial text-3xl font-bold tracking-tight text-[var(--dl-ink)]">
+          {isFa ? 'امروز' : 'Today'}
+          <span style={{ color: 'var(--dl-brand)' }}>.</span>
+        </h1>
+      </div>
+
       {/* Non-blocking Onboarding Welcome Banner */}
       {preferences.onboardingCompleted === false && (
         <div
           data-testid="onboarding-banner"
-          className="rounded-2xl border border-[var(--dl-primary)]/35 bg-[var(--dl-primary-soft)] p-4 flex flex-wrap items-center justify-between gap-3"
+          className="rounded-2xl border border-[var(--dl-brand)]/40 bg-[var(--dl-brand-tint)] p-4 flex flex-wrap items-center justify-between gap-3"
         >
           <div className="min-w-0">
-            <h2 className="text-sm font-bold text-[var(--dl-primary-soft-ink)]">{t.onboardingBannerTitle}</h2>
+            <h2 className="text-sm font-bold text-[var(--dl-ink)]">{t.onboardingBannerTitle}</h2>
             <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">{t.onboardingBannerDesc}</p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setOnboardingOpen(true)}
-              className="rounded-xl bg-[var(--dl-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)]"
+              className="rounded-xl bg-[var(--dl-accent)] px-3.5 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
             >
               {t.onboardingStartBtn}
             </button>
@@ -1587,18 +1540,43 @@ export const TodayView: React.FC = () => {
         </div>
       )}
 
-      {mainModules.some((m) => m.id === 'overview') && renderModule('overview')}
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-8 space-y-6">
-          {mainModules.filter((m) => m.id !== 'overview').map((m) => renderModule(m.id))}
+      {/* Unboxed Greeting & Date + Brand Companion */}
+      <div className="flex items-center justify-between gap-3 px-0.5">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-[var(--dl-ink-muted)]">{greeting}</p>
+          <p className="mt-0.5 font-editorial text-[22px] sm:text-[26px] font-bold text-[var(--dl-ink)] leading-tight tabular-nums">
+            {dual.weekdayName}
+            {isFa ? '، ' : ', '}
+            {dual.primary}
+          </p>
+          {preferences.showDualDates && (
+            <p className="mt-0.5 text-xs text-[var(--dl-ink-muted)] tabular-nums">{dual.secondary}</p>
+          )}
         </div>
-        <div className="lg:col-span-4 space-y-6">
-          {sideModules.map((m) => renderModule(m.id))}
+
+        {preferences.showBrandCharacter !== false && (
+          <div className="shrink-0" data-testid="today-brand-character">
+            <DaylineCharacter state={companionState} size={64} />
+          </div>
+        )}
+      </div>
+
+      {/* Main Responsive Layout: Mobile 1-col vertical flow matching reference; Desktop 2-col */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-7 space-y-5">
+          {renderUpNextCard()}
+          {renderProgressAndWorkload()}
+          {renderMyTasksSection()}
+        </div>
+
+        <div className="lg:col-span-5 space-y-5">
+          {renderDeadlinesSection()}
+          {renderHourlyStripSection()}
+          {renderDailyOverviewSection()}
         </div>
       </div>
 
-      {/* Inline Customize Home Drawer / Modal */}
+      {/* Customize Home Drawer / Modal */}
       {customizeHomeOpen && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 p-0 sm:p-4"
@@ -1614,7 +1592,7 @@ export const TodayView: React.FC = () => {
               <div>
                 <h2 className="text-base font-bold text-[var(--dl-ink)]">{t.customizeHome}</h2>
                 <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
-                  {isFa ? 'ترتیب، نمایش یا جمع‌کردن بخش‌های صفحه امروز را تنظیم کنید.' : 'Reorder, show/hide, or collapse Today screen widgets.'}
+                  {isFa ? 'ترتیب و نمایش بخش‌های صفحه امروز را تنظیم کنید.' : 'Reorder or show/hide Today screen modules.'}
                 </p>
               </div>
               <button
@@ -1685,7 +1663,7 @@ export const TodayView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setCustomizeHomeOpen(false)}
-                className="rounded-lg bg-[var(--dl-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--dl-primary-hover)]"
+                className="rounded-lg bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
               >
                 {isFa ? 'تأیید' : 'Done'}
               </button>
@@ -1719,7 +1697,7 @@ export const TodayView: React.FC = () => {
             </div>
 
             {smartAnalysis.overloaded && (
-              <div className="rounded-xl border border-[#E6BFB8] dark:border-[#63322B] bg-[#FFF5F3] dark:bg-[#2A181A] px-3 py-2 text-xs text-[var(--dl-danger)] tabular-nums">
+              <div className="rounded-xl border border-[#E6BFB8] dark:border-[#63322B] bg-[#FFF5F3] dark:bg-[#2E2225] px-3 py-2 text-xs text-[var(--dl-danger)] tabular-nums">
                 {t.overloadedTag} ({formatDigits(smartAnalysis.overloadedMinutes, digits)} {t.minUnit})
               </div>
             )}
@@ -1740,7 +1718,7 @@ export const TodayView: React.FC = () => {
                         onChange={(e) =>
                           setChosenProposalIds((prev) => ({ ...prev, [p.taskId]: e.target.checked }))
                         }
-                        className="mt-0.5 h-4 w-4 accent-[var(--dl-primary)]"
+                        className="mt-0.5 h-4 w-4 accent-[var(--dl-brand)]"
                       />
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-[var(--dl-ink)] truncate">{p.title}</div>
@@ -1767,7 +1745,7 @@ export const TodayView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleApplySmartSchedule}
-                  className="rounded-lg bg-[var(--dl-primary)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)] min-h-[40px]"
+                  className="rounded-lg bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[40px]"
                 >
                   {t.smartApplyBtn}
                 </button>

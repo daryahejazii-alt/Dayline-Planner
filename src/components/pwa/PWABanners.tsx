@@ -22,7 +22,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
       <button
         type="button"
         onClick={() => void install()}
-        className="inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--dl-primary)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--dl-primary-hover)] transition-colors whitespace-nowrap shrink-0 min-h-[40px] w-full"
+        className="inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--dl-accent)] px-3.5 py-2 text-xs font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] transition-colors whitespace-nowrap shrink-0 min-h-[40px] w-full"
       >
         <Download className="w-4 h-4" />
         <span>{compact ? t.installCompact : t.installFull}</span>
@@ -64,7 +64,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full rounded-lg bg-[var(--dl-primary)] py-2.5 text-sm font-medium text-white hover:bg-[var(--dl-primary-hover)] min-h-[44px]"
+                className="mt-5 w-full rounded-lg bg-[var(--dl-accent)] py-2.5 text-sm font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[44px]"
               >
                 {t.iosConfirm}
               </button>
@@ -124,7 +124,7 @@ export const OfflineAndUpdateBanner: React.FC = () => {
           <button
             type="button"
             onClick={() => void updateFn(true)}
-            className="rounded-lg bg-[var(--dl-primary)] px-3 py-1.5 font-medium text-white hover:bg-[var(--dl-primary-hover)] whitespace-nowrap"
+            className="rounded-lg bg-[var(--dl-accent)] px-3 py-1.5 font-medium text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] whitespace-nowrap"
           >
             {t.updateBtn}
           </button>
