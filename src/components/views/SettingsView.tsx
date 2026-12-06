@@ -8,6 +8,7 @@ import {
   BarChart3,
   Bell,
   BookmarkPlus,
+  Bot,
   CalendarClock,
   Check,
   CheckCircle2,
@@ -39,12 +40,14 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  Zap,
 } from 'lucide-react';
-import { useDayline, type SettingsSection } from '../../state/DaylineContext';
+import { useDayline, type QuickAddEntityType, type SettingsSection } from '../../state/DaylineContext';
 import { formatDateLabel, formatDigits } from '../../core/calendar';
 import { THEME_COLLECTIONS, buildDaylineThemeTokens, normalizeHexColor } from '../../core/planner';
 import { getTranslations } from '../../i18n/translations';
 import { PWAInstallButton } from '../pwa/PWABanners';
+import { QUICK_ADD_TYPE_META } from '../quickadd/QuickAddSheet';
 import { ClassesModuleView, ListsModuleView, TagsManagerView } from './PersonalModules';
 import { HealthModuleView } from './HealthModuleView';
 import { AnalyticsView } from './AnalyticsView';
@@ -54,6 +57,8 @@ import {
   type DensityMode,
   type LegacyV30Backup,
   type PlannerModuleConfig,
+  type Priority,
+  type QuickAddPreferences,
   type SwipeAction,
 } from '../../schema/dayline';
 
@@ -74,7 +79,12 @@ export const SettingsView: React.FC = () => {
     restoreDefaultAppearance,
     updatePlannerModules,
     resetPlannerModulesDefault,
+    updateDashboardModules,
     resetDashboardModulesDefault,
+    updateAssistantSettings,
+    updateAssistantDataAccess,
+    updateQuickAddPreferences,
+    updateHealthSettings,
     setOnboardingOpen,
     setAppLockPin,
     requestEmailOtp,
@@ -137,6 +147,7 @@ export const SettingsView: React.FC = () => {
   const isFa = lang === 'fa';
   const isRtl = lang === 'fa';
   const t = getTranslations(lang).ops;
+  const asstTr = getTranslations(lang).assistant;
   const digits = store.preferences.digitStyle;
   const calSys = store.preferences.primaryCalendar;
 
@@ -164,6 +175,12 @@ export const SettingsView: React.FC = () => {
           title: isFa ? 'اعلان‌ها و یادآورها' : 'Notifications & Reminders',
           subtitle: isFa ? 'بازه ددلاین، یادآور مرور و همگام‌سازی خودکار' : 'Deadline lookahead, review reminders & auto-sync',
           icon: <Bell className="w-5 h-5" />,
+        },
+        {
+          id: 'assistant',
+          title: asstTr.settings.sectionTitle,
+          subtitle: asstTr.settings.sectionSubtitle,
+          icon: <Bot className="w-5 h-5" />,
         },
         {
           id: 'sync',
@@ -234,6 +251,12 @@ export const SettingsView: React.FC = () => {
           title: isFa ? 'تنظیمات تایمر تمرکز' : 'Focus Preferences',
           subtitle: isFa ? 'مدت پیش‌فرض کار، استراحت و فاصله بین بلوک‌ها' : 'Default Pomodoro duration, breaks & buffers',
           icon: <Timer className="w-5 h-5" />,
+        },
+        {
+          id: 'quick_add',
+          title: isFa ? 'تنظیمات افزودن سریع و ثبت هوشمند' : 'Quick Add & Smart Capture',
+          subtitle: isFa ? 'نوع پیش‌فرض، میانبرهای FAB، NLP و استمرار ثبت' : 'Default capture type, FAB shortcuts, smart parsing & carry-over',
+          icon: <Zap className="w-5 h-5" />,
         },
         {
           id: 'review_prefs',
@@ -1753,6 +1776,462 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* AI ASSISTANT BEHAVIOR, STYLE & PRIVACY */}
+      {settingsSection === 'assistant' && (() => {
+        const asstSettings = store.preferences.assistantSettings ?? {
+          behaviorMode: 'on_demand' as const,
+          responseStyle: 'balanced' as const,
+          streamingEnabled: true,
+          proactiveAlertsEnabled: false,
+          autoSuggestMemoryUpdates: false,
+        };
+        const access = store.preferences.assistantDataAccess;
+        const behaviorOptions: Array<{
+          id: 'on_demand' | 'proactive' | 'adaptive';
+          title: string;
+          desc: string;
+        }> = [
+          {
+            id: 'on_demand',
+            title: asstTr.settings.modeOnDemand,
+            desc: asstTr.settings.modeOnDemandDesc,
+          },
+          {
+            id: 'proactive',
+            title: asstTr.settings.modeProactive,
+            desc: asstTr.settings.modeProactiveDesc,
+          },
+          {
+            id: 'adaptive',
+            title: asstTr.settings.modeAdaptive,
+            desc: asstTr.settings.modeAdaptiveDesc,
+          },
+        ];
+        const styleOptions: Array<{ id: 'concise' | 'balanced' | 'detailed'; label: string }> = [
+          { id: 'concise', label: asstTr.settings.styleConcise },
+          { id: 'balanced', label: asstTr.settings.styleBalanced },
+          { id: 'detailed', label: asstTr.settings.styleDetailed },
+        ];
+        const privacyKeys: Array<{ key: keyof typeof access; labelEn: string; labelFa: string }> = [
+          { key: 'tasks', labelEn: 'Tasks & priorities', labelFa: 'کارها و اولویت‌ها' },
+          { key: 'calendar', labelEn: 'Calendar, classes & deadlines', labelFa: 'تقویم، کلاس‌ها و ددلاین‌ها' },
+          { key: 'projects', labelEn: 'Projects & milestones', labelFa: 'پروژه‌ها و مایلستون‌ها' },
+          { key: 'goals', labelEn: 'Plans, seasons & goals', labelFa: 'برنامه‌ها، فصل‌ها و اهداف' },
+          { key: 'habits', labelEn: 'Habits & streaks', labelFa: 'عادت‌ها و زنجیره‌ها' },
+          { key: 'focus', labelEn: 'Focus sessions', labelFa: 'جلسات تمرکز' },
+          { key: 'analytics', labelEn: 'Productivity analytics', labelFa: 'تحلیل عملکرد' },
+          { key: 'health', labelEn: 'Health & medications (OFF by default)', labelFa: 'سلامت و دارو (به‌صورت پیش‌فرض خاموش)' },
+          { key: 'finance', labelEn: 'Finance & budgets (OFF by default)', labelFa: 'امور مالی و بودجه (به‌صورت پیش‌فرض خاموش)' },
+        ];
+
+        return (
+          <div className="space-y-5" data-testid="settings-assistant-panel">
+            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-[var(--dl-ink)]">{asstTr.settings.sectionTitle}</h2>
+                  <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">{asstTr.settings.sectionSubtitle}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('assistant')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-3.5 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[40px]"
+                >
+                  <Bot className="w-4 h-4" />
+                  <span>{asstTr.settings.openFullAssistantBtn}</span>
+                </button>
+              </div>
+
+              {/* Behavior mode */}
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-[var(--dl-ink)]">{asstTr.settings.behaviorModeLabel}</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {behaviorOptions.map((opt) => {
+                    const selected = asstSettings.behaviorMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`settings-assistant-mode-${opt.id}`}
+                        onClick={() =>
+                          updateAssistantSettings({
+                            behaviorMode: opt.id,
+                            ...(opt.id !== 'on_demand' ? { proactiveAlertsEnabled: true } : {}),
+                          })
+                        }
+                        className={`text-start rounded-xl border p-3 transition-colors ${
+                          selected
+                            ? 'border-[var(--dl-primary)] bg-[var(--dl-primary-soft)]'
+                            : 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] hover:border-[var(--dl-secondary)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[var(--dl-ink)]">{opt.title}</span>
+                          {selected && <Check className="w-3.5 h-3.5 text-[var(--dl-primary-text)]" />}
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-[var(--dl-ink-muted)]">{opt.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Response style */}
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-[var(--dl-ink)]">{asstTr.settings.responseStyleLabel}</div>
+                <div className="inline-flex flex-wrap gap-1.5 rounded-xl bg-[var(--dl-surface-subtle)] p-1 border border-[var(--dl-border)]">
+                  {styleOptions.map((opt) => {
+                    const selected = asstSettings.responseStyle === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateAssistantSettings({ responseStyle: opt.id })}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors min-h-[36px] ${
+                          selected
+                            ? 'bg-[var(--dl-surface)] text-[var(--dl-ink)] shadow-xs'
+                            : 'text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Runtime toggles */}
+              <div className="space-y-2.5 pt-1">
+                <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={asstSettings.streamingEnabled}
+                    onChange={(e) => updateAssistantSettings({ streamingEnabled: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--dl-primary)]"
+                  />
+                  <span>{asstTr.settings.streamingLabel}</span>
+                </label>
+                <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={asstSettings.proactiveAlertsEnabled}
+                    onChange={(e) => updateAssistantSettings({ proactiveAlertsEnabled: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--dl-primary)]"
+                  />
+                  <span>{asstTr.settings.proactiveAlertsLabel}</span>
+                </label>
+                <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={asstSettings.autoSuggestMemoryUpdates}
+                    onChange={(e) => updateAssistantSettings({ autoSuggestMemoryUpdates: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--dl-primary)]"
+                  />
+                  <span>{asstTr.settings.autoMemoryLabel}</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Granular Data Access */}
+            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--dl-ink)]">{asstTr.drawers.privacyTitle}</h3>
+                <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
+                  {isFa
+                    ? 'مشخص کنید دستیار هنگام برنامه‌ریزی چه بخش‌هایی از فضای کاری را ببیند.'
+                    : 'Choose which Dayline workspace slices Assistant may include when generating plans.'}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {privacyKeys.map((item) => (
+                  <label
+                    key={item.key}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3.5 py-2.5 text-xs font-medium text-[var(--dl-ink)] cursor-pointer"
+                  >
+                    <span>{isFa ? item.labelFa : item.labelEn}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(access[item.key])}
+                      onChange={(e) => updateAssistantDataAccess({ [item.key]: e.target.checked })}
+                      className="h-4 w-4 accent-[var(--dl-primary)]"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* QUICK ADD & SMART CAPTURE PREFERENCES */}
+      {settingsSection === 'quick_add' && (() => {
+        const qa: QuickAddPreferences = store.preferences.quickAddPreferences ?? {
+          defaultType: 'task',
+          contextAwareDefaults: true,
+          defaultTaskDate: 'today',
+          defaultPriority: 'medium',
+          defaultProjectId: null,
+          pinnedShortcuts: ['task', 'appointment', 'expense', 'water', 'note'],
+          recentShortcutTypes: ['task', 'appointment', 'expense', 'water'],
+          favoriteTemplateIds: [],
+          nlpAutoDetect: true,
+          aiSmartCaptureEnabled: true,
+          continuousAddCarryOver: { date: true, project: true, priority: false, tags: false },
+          defaultHydrationMl: 250,
+          hapticsEnabled: true,
+        };
+        const shortcutCandidates: QuickAddEntityType[] = [
+          'task',
+          'appointment',
+          'expense',
+          'water',
+          'note',
+          'focus',
+          'habit',
+          'income',
+        ];
+        const projects = store.projects.filter((p) => !p.deletedAt && !p.archivedAt);
+        const togglePinnedShortcut = (typeId: QuickAddEntityType) => {
+          const exists = qa.pinnedShortcuts.includes(typeId);
+          const next = exists
+            ? qa.pinnedShortcuts.filter((tItem) => tItem !== typeId)
+            : [...qa.pinnedShortcuts, typeId].slice(0, 6);
+          updateQuickAddPreferences({ pinnedShortcuts: next.length > 0 ? next : ['task'] });
+        };
+
+        return (
+          <div className="space-y-4" data-testid="settings-quick-add-panel">
+            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-[var(--dl-ink)]">
+                  {isFa ? 'افزودن سریع و ثبت هوشمند' : 'Quick Add & Smart Capture'}
+                </h2>
+                <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
+                  {isFa
+                    ? 'رفتار پیش‌فرض، میانبرهای لمس طولانی دکمه +، تشخیص هوشمند متن و ثبت پیاپی را شخصی‌سازی کنید.'
+                    : 'Customize capture defaults, FAB quick-action shortcuts, smart parsing, and continuous add carry-over.'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                    {isFa ? 'نوع پیش‌فرض ثبت' : 'Default capture type'}
+                  </label>
+                  <select
+                    value={qa.defaultType}
+                    onChange={(e) => updateQuickAddPreferences({ defaultType: e.target.value as QuickAddEntityType })}
+                    className="w-full min-h-[42px] rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 text-xs text-[var(--dl-ink)]"
+                  >
+                    {shortcutCandidates.map((id) => (
+                      <option key={id} value={id}>
+                        {isFa ? QUICK_ADD_TYPE_META[id].fa : QUICK_ADD_TYPE_META[id].en}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                    {isFa ? 'تاریخ پیش‌فرض تسک' : 'Default task date'}
+                  </label>
+                  <select
+                    value={qa.defaultTaskDate}
+                    onChange={(e) =>
+                      updateQuickAddPreferences({ defaultTaskDate: e.target.value as QuickAddPreferences['defaultTaskDate'] })
+                    }
+                    className="w-full min-h-[42px] rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 text-xs text-[var(--dl-ink)]"
+                  >
+                    <option value="today">{isFa ? 'امروز' : 'Today'}</option>
+                    <option value="tomorrow">{isFa ? 'فردا' : 'Tomorrow'}</option>
+                    <option value="none">{isFa ? 'بدون تاریخ' : 'No date'}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                    {isFa ? 'اولویت پیش‌فرض' : 'Default priority'}
+                  </label>
+                  <select
+                    value={qa.defaultPriority}
+                    onChange={(e) => updateQuickAddPreferences({ defaultPriority: e.target.value as Priority })}
+                    className="w-full min-h-[42px] rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 text-xs text-[var(--dl-ink)]"
+                  >
+                    <option value="high">{isFa ? 'بالا' : 'High'}</option>
+                    <option value="medium">{isFa ? 'متوسط' : 'Moderate'}</option>
+                    <option value="low">{isFa ? 'کم' : 'Low'}</option>
+                    <option value="none">{isFa ? 'بدون اولویت' : 'None'}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                    {isFa ? 'پروژه پیش‌فرض' : 'Default project'}
+                  </label>
+                  <select
+                    value={qa.defaultProjectId ?? ''}
+                    onChange={(e) => updateQuickAddPreferences({ defaultProjectId: e.target.value || null })}
+                    className="w-full min-h-[42px] rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 text-xs text-[var(--dl-ink)]"
+                  >
+                    <option value="">{isFa ? 'بدون پروژه' : 'No default project'}</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>{p.title}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-[var(--dl-border-soft)]">
+                {[
+                  {
+                    key: 'contextAwareDefaults',
+                    checked: qa.contextAwareDefaults,
+                    en: 'Context-aware Quick Add (adapt to Today, Calendar, Money, Health & Inbox)',
+                    fa: 'تطبیق خودکار افزودن سریع با صفحه فعلی (امروز، تقویم، مالی، سلامت، صندوق ورودی)',
+                    onChange: (val: boolean) => updateQuickAddPreferences({ contextAwareDefaults: val }),
+                  },
+                  {
+                    key: 'nlpAutoDetect',
+                    checked: qa.nlpAutoDetect,
+                    en: 'Offline Smart Capture token parsing (dates, times, #tags, priority, amounts, water)',
+                    fa: 'تشخیص آفلاین جزئیات در متن (تاریخ، ساعت، #برچسب، اولویت، مبلغ و آب)',
+                    onChange: (val: boolean) => updateQuickAddPreferences({ nlpAutoDetect: val }),
+                  },
+                  {
+                    key: 'aiSmartCaptureEnabled',
+                    checked: qa.aiSmartCaptureEnabled,
+                    en: 'Optional AI Smart Extract button for complex notes & multi-item dumps',
+                    fa: 'فعال بودن دکمه استخراج هوشمند AI برای متن‌های پیچیده و چندموردی',
+                    onChange: (val: boolean) => updateQuickAddPreferences({ aiSmartCaptureEnabled: val }),
+                  },
+                  {
+                    key: 'hapticsEnabled',
+                    checked: qa.hapticsEnabled,
+                    en: 'Subtle haptic feedback on mobile save',
+                    fa: 'لرزش ملایم لمسی هنگام ثبت سریع در موبایل',
+                    onChange: (val: boolean) => updateQuickAddPreferences({ hapticsEnabled: val }),
+                  },
+                ].map((row) => (
+                  <label
+                    key={row.key}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3.5 py-2.5 text-xs text-[var(--dl-ink)] cursor-pointer"
+                  >
+                    <span>{isFa ? row.fa : row.en}</span>
+                    <input
+                      type="checkbox"
+                      checked={row.checked}
+                      onChange={(e) => row.onChange(e.target.checked)}
+                      className="h-4 w-4 accent-[var(--dl-primary)] shrink-0"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* FAB Quick Actions & Carry-over & Hydration */}
+            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-5 space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--dl-ink)]">
+                  {isFa ? 'میانبرهای لمس طولانی دکمه +' : 'Pinned Quick Action Shortcuts'}
+                </h3>
+                <p className="text-xs text-[var(--dl-ink-muted)] mt-0.5">
+                  {isFa ? 'حداکثر ۶ گزینه برای منوی سریع دکمه + انتخاب کنید.' : 'Choose up to 6 items shown in the FAB quick-actions menu.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {shortcutCandidates.map((id) => {
+                  const active = qa.pinnedShortcuts.includes(id);
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => togglePinnedShortcut(id)}
+                      className={`min-h-[36px] px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 ${
+                        active
+                          ? 'border-[var(--dl-brand)] bg-[var(--dl-brand-tint)] text-[var(--dl-primary-text)]'
+                          : 'border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink-muted)]'
+                      }`}
+                    >
+                      {active && <Check className="w-3.5 h-3.5" />}
+                      <span>{isFa ? QUICK_ADD_TYPE_META[id].fa : QUICK_ADD_TYPE_META[id].en}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="pt-3 border-t border-[var(--dl-border-soft)] space-y-2">
+                <h3 className="text-sm font-bold text-[var(--dl-ink)]">
+                  {isFa ? 'حفظ فیلدها در «ثبت و بعدی»' : '"Add & Next" Carry-Over Fields'}
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(
+                    [
+                      { key: 'date', en: 'Date', fa: 'تاریخ' },
+                      { key: 'project', en: 'Project', fa: 'پروژه' },
+                      { key: 'priority', en: 'Priority', fa: 'اولویت' },
+                      { key: 'tags', en: 'Tags', fa: 'برچسب‌ها' },
+                    ] as const
+                  ).map((c) => (
+                    <label
+                      key={c.key}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-xs text-[var(--dl-ink)] cursor-pointer"
+                    >
+                      <span>{isFa ? c.fa : c.en}</span>
+                      <input
+                        type="checkbox"
+                        checked={qa.continuousAddCarryOver[c.key]}
+                        onChange={(e) =>
+                          updateQuickAddPreferences({
+                            continuousAddCarryOver: { ...qa.continuousAddCarryOver, [c.key]: e.target.checked },
+                          })
+                        }
+                        className="h-4 w-4 accent-[var(--dl-primary)]"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-[var(--dl-border-soft)] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                    {isFa ? 'مقدار پیش‌فرض ثبت سریع آب (ml)' : 'Default water quick-log (ml)'}
+                  </label>
+                  <select
+                    value={qa.defaultHydrationMl}
+                    onChange={(e) => updateQuickAddPreferences({ defaultHydrationMl: Number(e.target.value) })}
+                    className="w-full min-h-[42px] rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 text-xs"
+                  >
+                    <option value={150}>150 ml</option>
+                    <option value={250}>250 ml</option>
+                    <option value={500}>500 ml</option>
+                    <option value={750}>750 ml</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[var(--dl-ink-muted)] mb-1">
+                    {isFa ? 'هدف اختیاری آب روزانه (ml)' : 'Optional daily hydration target (ml)'}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={8000}
+                    step={250}
+                    value={store.preferences.healthSettings.hydrationGoalMl ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      updateHealthSettings({ hydrationGoalMl: val ? Math.max(0, Number(val) || 0) : null });
+                    }}
+                    placeholder={isFa ? 'اختیاری (مثلاً ۲۰۰۰)' : 'Optional (e.g. 2000)'}
+                    className="w-full min-h-[42px] rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 text-xs tabular-nums"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* PLANNER HUB LAYOUT */}
       {settingsSection === 'planner_layout' && (

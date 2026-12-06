@@ -22,6 +22,7 @@ import {
   Layers,
   LayoutGrid,
   ListChecks,
+  Maximize2,
   MoreHorizontal,
   PencilLine,
   Plus,
@@ -45,6 +46,7 @@ import {
   getEisenhowerQuadrant,
   sortTasksByMode,
 } from '../../core/planner';
+import { parseQuickCapture } from '../../core/nlp';
 import { getTranslations } from '../../i18n/translations';
 import {
   DEFAULT_PLANNER_MODULES,
@@ -687,13 +689,30 @@ export const PlanView: React.FC = () => {
             onSubmit={(e) => {
               e.preventDefault();
               if (!inboxInput.trim()) return;
+              const raw = inboxInput.trim();
+              if (!raw) return;
+              const useNlp = store.preferences.quickAddPreferences?.nlpAutoDetect ?? true;
+              const parsed = useNlp
+                ? parseQuickCapture(raw, today, lang, {
+                    projects: store.projects.filter((p) => !p.deletedAt),
+                    tags: store.tags.filter((tg) => !tg.deletedAt),
+                    calendarSystem: calSys,
+                    firstDayOfWeek: store.preferences.firstDayOfWeek,
+                  })
+                : null;
+              const hasTokens = Boolean(parsed && parsed.detectedChips.length > 0);
               createTask({
-                title: inboxInput.trim(),
-                scheduledDate: null,
-                bucket: inboxBucket,
+                title: hasTokens && parsed?.title ? parsed.title : raw,
+                scheduledDate: hasTokens && parsed?.scheduledDate ? parsed.scheduledDate : null,
+                startTime: hasTokens ? parsed?.startTime ?? null : null,
+                endTime: hasTokens ? parsed?.endTime ?? null : null,
+                estimatedMinutes:
+                  inboxCreateKind === 'note' ? 0 : hasTokens && parsed?.estimatedMinutes ? parsed.estimatedMinutes : 30,
+                priority: inboxCreateKind === 'note' ? 'none' : hasTokens && parsed?.priority ? parsed.priority : 'medium',
+                projectId: hasTokens ? parsed?.projectId ?? null : null,
+                tagIds: hasTokens ? parsed?.matchedTagIds ?? [] : [],
+                bucket: hasTokens && parsed?.scheduledDate ? 'active' : inboxBucket,
                 kind: inboxCreateKind,
-                estimatedMinutes: inboxCreateKind === 'note' ? 0 : 30,
-                priority: inboxCreateKind === 'note' ? 'none' : 'medium',
               });
               setInboxInput('');
             }}
@@ -724,13 +743,33 @@ export const PlanView: React.FC = () => {
               placeholder={inboxCreateKind === 'note' ? (isFa ? 'ثبت سریع یادداشت یا ایده...' : 'Capture quick note or thought...') : wT.inboxPlaceholder}
               className="flex-1 rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] text-[var(--dl-ink)] px-3 py-2 text-sm min-h-[42px]"
             />
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[42px]"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{wT.addBtn}</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const carry = inboxInput;
+                  setInboxInput('');
+                  openQuickAddWithDefaults({
+                    title: carry,
+                    scheduledDate: null,
+                    bucket: inboxBucket,
+                    kind: inboxCreateKind,
+                  });
+                }}
+                aria-label={isFa ? 'باز کردن در افزودن سریع' : 'Expand to Quick Add'}
+                title={isFa ? 'باز کردن در افزودن سریع' : 'Expand to Quick Add'}
+                className="inline-flex items-center justify-center rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-3 py-2 text-[var(--dl-ink-muted)] hover:text-[var(--dl-primary-text)] min-h-[42px]"
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
+              <button
+                type="submit"
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[42px]"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{wT.addBtn}</span>
+              </button>
+            </div>
           </form>
 
           {pendingInboxOrderIds && (

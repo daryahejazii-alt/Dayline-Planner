@@ -45,6 +45,15 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          share_target: {
+            action: '/',
+            method: 'GET',
+            params: {
+              title: 'share_title',
+              text: 'share_text',
+              url: 'share_url',
+            },
+          },
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,

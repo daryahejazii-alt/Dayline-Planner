@@ -6,11 +6,14 @@ import {
   CheckCircle2,
   CloudOff,
   Compass,
+  Layers,
+  ListPlus,
   Lock,
   MoreHorizontal,
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
@@ -21,6 +24,7 @@ import { buildDaylineThemeTokens } from './core/planner';
 import { buildNotificationCenterItems } from './core/assistantEngine';
 import { getTranslations } from './i18n/translations';
 import type { AppLanguage } from './schema/dayline';
+import { QUICK_ADD_TYPE_META } from './components/quickadd/QuickAddSheet';
 import { DaylineMark } from './components/shared/BrandVisuals';
 import { TodayView } from './components/views/TodayView';
 import { TimelineView } from './components/views/TimelineView';
@@ -30,7 +34,6 @@ import { AssistantView } from './components/views/AssistantView';
 import { MoreView } from './components/views/MoreView';
 import { SettingsView } from './components/views/SettingsView';
 import {
-  AIPlannerModal,
   GlobalSearchModal,
   QuickAddModal,
   TaskDetailDrawer,
@@ -61,7 +64,8 @@ const DaylineShell: React.FC = () => {
     detailTarget,
     openSettingsSection,
     quickAddOpen,
-    setQuickAddOpen,
+    openQuickAddContextual,
+    openQuickAddWithDefaults,
     searchOpen,
     setSearchOpen,
     aiModalOpen,
@@ -90,7 +94,12 @@ const DaylineShell: React.FC = () => {
   const [pinUnlocked, setPinUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+  const [fabMenuOpen, setFabMenuOpen] = useState(false);
   const notifPopRef = useRef<HTMLDivElement | null>(null);
+  const fabMenuRef = useRef<HTMLDivElement | null>(null);
+  const fabHoldTimerRef = useRef<number | null>(null);
+  const fabLongPressedRef = useRef(false);
+  const fabPointerStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -206,6 +215,24 @@ const DaylineShell: React.FC = () => {
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
   }, [notificationsOpen, setNotificationsOpen]);
+
+  useEffect(() => {
+    if (!fabMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (fabMenuRef.current && !fabMenuRef.current.contains(e.target as Node)) {
+        setFabMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFabMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [fabMenuOpen]);
 
   const notificationItems = useMemo(() => {
     if (!store) return [];
@@ -429,7 +456,7 @@ const DaylineShell: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setQuickAddOpen(true)}
+            onClick={() => openQuickAddContextual()}
             className="w-full flex items-center justify-center gap-2 rounded-xl bg-[var(--dl-accent)] px-4 py-2.5 text-sm font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] transition-colors min-h-[44px]"
           >
             <Plus className="w-4 h-4" />
@@ -621,17 +648,147 @@ const DaylineShell: React.FC = () => {
         </div>
       </main>
 
-      {/* Standalone Floating Action Button (+) outside bottom nav — hides on modals & text input focus */}
+      {/* Standalone Floating Action Button (+) outside bottom nav — single tap Quick Add, long-press / right-click Quick Actions */}
       {showFab && (
-        <button
-          type="button"
-          onClick={() => setQuickAddOpen(true)}
-          aria-label={t.nav.quickAddFabAria}
-          data-testid="standalone-fab-add"
-          className="fixed bottom-[4.75rem] end-4 md:bottom-6 md:end-6 z-30 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] shadow-lg ring-4 ring-[var(--dl-bg)]/85 hover:bg-[var(--dl-accent-hover)] active:scale-95 transition-transform print:hidden"
-        >
-          <Plus className="w-6 h-6 stroke-[2.25]" />
-        </button>
+        <>
+          {fabMenuOpen && (
+            <div
+              ref={fabMenuRef}
+              role="menu"
+              data-testid="fab-quick-actions-menu"
+              aria-label={isFa ? 'دسترسی سریع ثبت' : 'Quick Actions'}
+              className="fixed bottom-[8.5rem] end-4 md:bottom-20 md:end-6 z-40 w-64 max-w-[calc(100vw-2rem)] rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-2 shadow-2xl space-y-1 print:hidden"
+            >
+              <div className="px-2.5 py-1.5 flex items-center justify-between border-b border-[var(--dl-border-soft)]">
+                <span className="text-[11px] font-semibold text-[var(--dl-ink-muted)]">
+                  {isFa ? 'ثبت سریع بر اساس نوع' : 'Quick Actions'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFabMenuOpen(false)}
+                  aria-label={isFa ? 'بستن' : 'Close'}
+                  className="p-1 text-[var(--dl-ink-subtle)] hover:text-[var(--dl-ink)]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1 pt-1">
+                {(store.preferences.quickAddPreferences?.pinnedShortcuts ?? ['task', 'appointment', 'expense', 'water', 'note'])
+                  .slice(0, 6)
+                  .map((typeId) => {
+                    const meta = QUICK_ADD_TYPE_META[typeId];
+                    const Icon = meta.icon;
+                    return (
+                      <button
+                        key={typeId}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setFabMenuOpen(false);
+                          openQuickAddWithDefaults({ defaultType: typeId });
+                        }}
+                        className="min-h-[38px] px-2.5 rounded-xl border border-[var(--dl-border-soft)] bg-[var(--dl-surface-subtle)] hover:border-[var(--dl-brand)] text-xs font-medium text-[var(--dl-ink)] flex items-center gap-2 text-start"
+                      >
+                        <Icon className="w-3.5 h-3.5 text-[var(--dl-brand)] shrink-0" />
+                        <span className="truncate">{isFa ? meta.fa : meta.en}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+              <div className="pt-1 border-t border-[var(--dl-border-soft)] space-y-1">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFabMenuOpen(false);
+                    openQuickAddWithDefaults({ subpanel: 'templates' });
+                  }}
+                  className="w-full min-h-[38px] px-2.5 rounded-xl hover:bg-[var(--dl-surface-subtle)] text-xs font-medium text-[var(--dl-ink)] flex items-center gap-2 text-start"
+                >
+                  <Layers className="w-3.5 h-3.5 text-[var(--dl-brand)]" />
+                  <span>{isFa ? 'استفاده از قالب‌ها' : 'From Templates'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFabMenuOpen(false);
+                    openQuickAddWithDefaults({ subpanel: 'batch', batchMode: true });
+                  }}
+                  className="w-full min-h-[38px] px-2.5 rounded-xl hover:bg-[var(--dl-surface-subtle)] text-xs font-medium text-[var(--dl-ink)] flex items-center gap-2 text-start"
+                >
+                  <ListPlus className="w-3.5 h-3.5 text-[var(--dl-brand)]" />
+                  <span>{isFa ? 'ثبت گروهی' : 'Batch Capture'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFabMenuOpen(false);
+                    openQuickAddWithDefaults({ defaultType: 'task' });
+                  }}
+                  className="w-full min-h-[38px] px-2.5 rounded-xl hover:bg-[var(--dl-surface-subtle)] text-xs font-medium text-[var(--dl-ink)] flex items-center gap-2 text-start"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--dl-brand)]" />
+                  <span>{isFa ? 'ثبت هوشمند' : 'Smart Capture'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              fabLongPressedRef.current = false;
+              fabPointerStartRef.current = { x: e.clientX, y: e.clientY };
+              if (fabHoldTimerRef.current) window.clearTimeout(fabHoldTimerRef.current);
+              fabHoldTimerRef.current = window.setTimeout(() => {
+                fabLongPressedRef.current = true;
+                setFabMenuOpen(true);
+              }, 420);
+            }}
+            onPointerMove={(e) => {
+              if (!fabPointerStartRef.current || !fabHoldTimerRef.current) return;
+              const dx = Math.abs(e.clientX - fabPointerStartRef.current.x);
+              const dy = Math.abs(e.clientY - fabPointerStartRef.current.y);
+              if (dx > 8 || dy > 8) {
+                window.clearTimeout(fabHoldTimerRef.current);
+                fabHoldTimerRef.current = null;
+              }
+            }}
+            onPointerUp={() => {
+              if (fabHoldTimerRef.current) {
+                window.clearTimeout(fabHoldTimerRef.current);
+                fabHoldTimerRef.current = null;
+              }
+              fabPointerStartRef.current = null;
+            }}
+            onPointerCancel={() => {
+              if (fabHoldTimerRef.current) {
+                window.clearTimeout(fabHoldTimerRef.current);
+                fabHoldTimerRef.current = null;
+              }
+              fabPointerStartRef.current = null;
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setFabMenuOpen((v) => !v);
+            }}
+            onClick={() => {
+              if (fabLongPressedRef.current) {
+                fabLongPressedRef.current = false;
+                return;
+              }
+              setFabMenuOpen(false);
+              openQuickAddContextual();
+            }}
+            aria-label={t.nav.quickAddFabAria}
+            aria-expanded={fabMenuOpen}
+            data-testid="standalone-fab-add"
+            className="fixed bottom-[4.75rem] end-4 md:bottom-6 md:end-6 z-30 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--dl-accent)] text-[var(--dl-accent-ink)] shadow-lg ring-4 ring-[var(--dl-bg)]/85 hover:bg-[var(--dl-accent-hover)] active:scale-95 transition-transform print:hidden"
+          >
+            <Plus className="w-6 h-6 stroke-[2.25]" />
+          </button>
+        </>
       )}
 
       {/* Mobile Bottom Navigation Bar: Clean 5-slot navigation (Today, Calendar, Planner, Assistant, More) */}
@@ -695,7 +852,6 @@ const DaylineShell: React.FC = () => {
       <QuickAddModal />
       <TaskDetailDrawer />
       <GlobalSearchModal />
-      <AIPlannerModal />
       <OnboardingModal />
       <OfflineAndUpdateBanner />
     </div>

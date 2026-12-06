@@ -95,6 +95,13 @@ export function createEmptyWorkspaceStore(deviceId = 'dev-web-primary'): Dayline
         health: false,
         finance: false,
       },
+      assistantSettings: {
+        behaviorMode: 'on_demand',
+        responseStyle: 'balanced',
+        streamingEnabled: true,
+        proactiveAlertsEnabled: true,
+        autoSuggestMemoryUpdates: false,
+      },
       assistantMemory: {
         sleepTime: '23:30',
         wakeTime: '07:30',
@@ -435,6 +442,13 @@ export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineSto
         analytics: true,
         health: false,
         finance: false,
+      },
+      assistantSettings: {
+        behaviorMode: 'on_demand',
+        responseStyle: 'balanced',
+        streamingEnabled: true,
+        proactiveAlertsEnabled: true,
+        autoSuggestMemoryUpdates: false,
       },
       assistantMemory: {
         sleepTime: '23:30',

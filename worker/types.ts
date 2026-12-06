@@ -70,6 +70,7 @@ export interface AppBindings {
   AI_CLIENT_FACTORY?: (apiKey: string, gatewayUrl?: string) => {
     models: {
       generateContent: (params: Record<string, unknown>) => Promise<{ text?: string }>;
+      generateContentStream?: (params: Record<string, unknown>) => Promise<AsyncIterable<{ text?: string }>>;
     };
   };
 }

@@ -3,6 +3,7 @@ import {
   Activity,
   CalendarHeart,
   Copy,
+  Droplets,
   Dumbbell,
   EyeOff,
   FileSpreadsheet,
@@ -11,6 +12,7 @@ import {
   Pill,
   Plus,
   Smartphone,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { useDayline, type HealthSubsection } from '../../state/DaylineContext';
@@ -58,6 +60,8 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
     createMenstrualCycle,
     deleteMenstrualCycle,
     importHealthData,
+    logWater,
+    deleteWaterLog,
   } = useDayline();
 
   const today = todayIso();
@@ -97,6 +101,8 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
   const nowHHMM = `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
   const todayDoses = projectMedicationDosesForDate(store.medications, store.medicationLogs, today, today, nowHHMM);
   const takenDoses = todayDoses.filter((d) => d.state === 'taken').length;
+  const todayWaterLogs = (store.waterLogs ?? []).filter((w) => !w.deletedAt && w.date === today);
+  const todayWaterMl = todayWaterLogs.reduce((sum, w) => sum + w.amountMl, 0);
 
   const activeExercises = (store.exerciseLogs ?? [])
     .filter((x) => !x.deletedAt)
@@ -173,7 +179,7 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
       {/* OVERVIEW */}
       {healthSubsection === 'overview' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-2">
               <div className="flex items-center justify-between text-xs font-semibold text-[var(--dl-ink-muted)]">
                 <span>{isFa ? 'دوزهای داروی امروز' : "Today's Medication"}</span>
@@ -239,6 +245,58 @@ export const HealthModuleView: React.FC<HealthModuleViewProps> = ({ embeddedFrom
               >
                 {isFa ? 'مدیریت چرخه ←' : 'Manage cycle →'}
               </button>
+            </div>
+
+            {/* Hydration Overview Card */}
+            <div className="rounded-2xl border border-[var(--dl-border)] bg-[var(--dl-surface)] p-4 space-y-2" data-testid="health-hydration-card">
+              <div className="flex items-center justify-between text-xs font-semibold text-[var(--dl-ink-muted)]">
+                <span>{isFa ? 'نوشیدن آب امروز' : "Today's Hydration"}</span>
+                <Droplets className="w-4 h-4 text-[var(--dl-brand)]" />
+              </div>
+              <div className="text-xl font-bold text-[var(--dl-ink)] tabular-nums">
+                {formatDigits(todayWaterMl, digits)} ml
+                {hs.hydrationGoalMl ? (
+                  <span className="text-xs font-normal text-[var(--dl-ink-muted)] ms-1.5">
+                    / {formatDigits(hs.hydrationGoalMl, digits)} ml
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => logWater(250, today)}
+                  className="min-h-[30px] px-2.5 rounded-lg bg-[var(--dl-brand-tint)] text-[var(--dl-primary-text)] text-[11px] font-semibold"
+                >
+                  +{formatDigits(250, digits)} ml
+                </button>
+                <button
+                  type="button"
+                  onClick={() => logWater(500, today)}
+                  className="min-h-[30px] px-2.5 rounded-lg border border-[var(--dl-border)] text-[var(--dl-ink)] text-[11px] font-medium"
+                >
+                  +{formatDigits(500, digits)} ml
+                </button>
+              </div>
+              {todayWaterLogs.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {todayWaterLogs.slice(0, 3).map((wl) => (
+                    <span
+                      key={wl.id}
+                      className="inline-flex items-center gap-1 rounded-md bg-[var(--dl-surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--dl-ink-muted)] tabular-nums"
+                    >
+                      {formatDigits(wl.amountMl, digits)} ml
+                      <button
+                        type="button"
+                        onClick={() => deleteWaterLog(wl.id)}
+                        aria-label={isFa ? 'حذف' : 'Remove water entry'}
+                        className="hover:text-[var(--dl-danger)]"
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 

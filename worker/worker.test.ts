@@ -788,4 +788,238 @@ test('Gemini AI routes support chat, planning, transcription, retry, error mappi
   }
 });
 
+test('POST /api/ai/chat/stream streams delta prose without marker leaks and emits filtered structuredCard on final', async () => {
+  const { app, env: baseEnv, close } = createTestEnv();
+
+  const streamEnv = {
+    ...baseEnv,
+    GEMINI_API_KEY: 'test-stream-key',
+    AI_CLIENT_FACTORY: () => ({
+      models: {
+        generateContent: async () => ({
+          text: 'Fallback non-stream reply',
+        }),
+        generateContentStream: async () => {
+          async function* gen() {
+            yield { text: 'Here is a calm, ' };
+            yield { text: 'realistic schedule for today.\n<<<DAYLINE_' };
+            yield {
+              text:
+                'CARD>>>\n' +
+                JSON.stringify({
+                  cardKind: 'adjusted_day',
+                  draftSummary: 'Adjusted Day Ready',
+                  suggestedItems: [
+                    {
+                      action: 'schedule_task',
+                      targetTaskId: 'locked-1',
+                      title: 'Protected Task Must Be Stripped',
+                      startTime: '09:00',
+                      endTime: '10:00',
+                      estimatedMinutes: 60,
+                      priority: 'high',
+                      reason: 'Illegal move',
+                    },
+                    {
+                      action: 'create_task',
+                      title: 'Finish Q4 Architecture Slides',
+                      startTime: '14:00',
+                      endTime: '15:00',
+                      estimatedMinutes: 60,
+                      priority: 'high',
+                      reason: 'Peak afternoon window',
+                    },
+                  ],
+                }) +
+                '\n<<<END_DAYLINE_CARD>>>',
+            };
+          }
+          return gen();
+        },
+      },
+    }),
+  } as unknown as WorkerEnv;
+
+  try {
+    const res = await app.fetch(
+      new Request('http://localhost:3000/api/ai/chat/stream', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Dayline',
+        },
+        body: JSON.stringify({
+          message: 'Plan my day around locked blocks',
+          language: 'en',
+          behaviorMode: 'on_demand',
+          responseStyle: 'balanced',
+          actionMode: 'plan_day',
+          permittedContext: { tasks: { protectedIds: ['locked-1'] } },
+          attachments: [
+            {
+              id: 'att-img',
+              kind: 'image',
+              title: 'whiteboard.png',
+              mimeType: 'image/png',
+              dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+            },
+            {
+              id: 'att-note',
+              kind: 'file',
+              title: 'Exam prep',
+              textPreview: 'Review chapter 4',
+            },
+          ],
+        }),
+      }),
+      streamEnv
+    );
+
+    assert.equal(res.status, 200);
+    assert.ok((res.headers.get('content-type') ?? '').includes('text/event-stream'));
+
+    const rawSse = await res.text();
+    const events = rawSse
+      .split('\n\n')
+      .map((blk) => blk.trim())
+      .filter((blk) => blk.startsWith('data:'))
+      .map((blk) => JSON.parse(blk.replace(/^data:\s*/, '')) as Record<string, unknown>);
+
+    const deltas = events.filter((e) => e.type === 'delta').map((e) => String(e.text ?? '')).join('');
+    assert.equal(deltas.includes('<<<DAYLINE_CARD>>>'), false);
+    assert.equal(deltas.includes('suggestedItems'), false);
+    assert.match(deltas, /calm, realistic schedule/);
+
+    const finalEv = events.find((e) => e.type === 'final') as
+      | {
+          reply: string;
+          draft?: { items: Array<{ targetTaskId?: string; title: string }> };
+          structuredCard?: { kind: string; adjustedBlocks?: Array<{ title: string }> };
+        }
+      | undefined;
+    assert.ok(finalEv);
+    assert.equal(finalEv.reply, 'Here is a calm, realistic schedule for today.');
+    assert.equal(finalEv.draft?.items.length, 1);
+    assert.equal(finalEv.draft?.items[0].title, 'Finish Q4 Architecture Slides');
+    assert.equal(finalEv.structuredCard?.kind, 'adjusted_day');
+    assert.equal(finalEv.structuredCard?.adjustedBlocks?.length, 1);
+  } finally {
+    close();
+  }
+});
+
+test('POST /api/ai/capture validates inputs, returns 503 when key missing, and sanitizes Gemini multi-item output', async () => {
+  const { app, env, close } = createTestEnv();
+  try {
+    // 1. Missing GEMINI_API_KEY -> 503 with friendly message
+    const r503 = await reqJson(app, env, '/api/ai/capture', {
+      method: 'POST',
+      body: {
+        text: 'Submit report tomorrow 3pm and spent $12 on lunch',
+        language: 'en',
+        todayIso: '2026-12-06',
+        primaryCalendar: 'gregorian',
+        defaultCurrency: 'USD',
+      },
+    });
+    assert.equal(r503.status, 503);
+    assert.match(String((r503.data as { error?: string }).error ?? ''), /GEMINI_API_KEY/i);
+
+    // 2. Invalid payload -> 400
+    const envWithKey = {
+      ...env,
+      GEMINI_API_KEY: 'test-key-capture',
+      AI_CLIENT_FACTORY: () => ({
+        models: {
+          generateContent: async (params: { model: string; config?: { thinkingConfig?: { thinkingLevel?: string } } }) => {
+            assert.equal(params.model, 'gemini-4-hydrogen');
+            assert.equal(params.config?.thinkingConfig?.thinkingLevel, 'LOW');
+            return {
+              text: JSON.stringify({
+                summary: 'Extracted 3 items',
+                items: [
+                  {
+                    entityType: 'task',
+                    title: 'Submit portfolio',
+                    scheduledDate: '2026-12-07',
+                    startTime: '17:00',
+                    estimatedMinutes: 60,
+                    priority: 'high',
+                    projectName: 'Architecture',
+                    tagNames: ['#urgent'],
+                    subtasks: ['Export PDF', 'Upload draft'],
+                    reason: 'Matched deadline wording',
+                  },
+                  {
+                    entityType: 'expense',
+                    title: 'Lunch',
+                    amount: 15,
+                    currency: 'EUR',
+                    category: 'Food & Dining',
+                    reason: 'Detected EUR expense',
+                  },
+                  {
+                    entityType: 'water',
+                    title: 'Water intake',
+                    waterMl: 500,
+                    reason: 'Hydration entry',
+                  },
+                ],
+              }),
+            };
+          },
+        },
+      }),
+    } as unknown as WorkerEnv;
+
+    const r400 = await reqJson(app, envWithKey, '/api/ai/capture', {
+      method: 'POST',
+      body: { text: '' },
+    });
+    assert.equal(r400.status, 400);
+
+    // 3. Valid multi-item AI extraction
+    const r200 = await reqJson(app, envWithKey, '/api/ai/capture', {
+      method: 'POST',
+      body: {
+        text: 'Submit portfolio tomorrow 5pm #Architecture, spent 15 EUR on lunch, drank 500 ml water',
+        language: 'en',
+        todayIso: '2026-12-06',
+        primaryCalendar: 'gregorian',
+        defaultCurrency: 'USD',
+        projects: [{ id: 'proj-arch', title: 'Architecture' }],
+        tags: [{ id: 'tag-1', name: 'urgent' }],
+      },
+    });
+    assert.equal(r200.status, 200);
+    const body = r200.data as {
+      summary: string;
+      items: Array<{
+        entityType: string;
+        title: string;
+        projectId: string | null;
+        tagNames: string[];
+        subtasks: string[];
+        amount: number | null;
+        currency: string;
+        waterMl: number | null;
+      }>;
+    };
+    assert.equal(body.items.length, 3);
+    assert.equal(body.items[0].entityType, 'task');
+    assert.equal(body.items[0].projectId, 'proj-arch');
+    assert.deepEqual(body.items[0].tagNames, ['urgent']);
+    assert.deepEqual(body.items[0].subtasks, ['Export PDF', 'Upload draft']);
+    assert.equal(body.items[1].entityType, 'expense');
+    assert.equal(body.items[1].amount, 15);
+    assert.equal(body.items[1].currency, 'EUR');
+    assert.equal(body.items[2].entityType, 'water');
+    assert.equal(body.items[2].waterMl, 500);
+  } finally {
+    close();
+  }
+});
+
+
+
 

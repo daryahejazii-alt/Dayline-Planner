@@ -5,10 +5,14 @@ import {
   AI_PLAN_RESPONSE_SCHEMA,
   AIPlanRequestSchema,
   AITranscribeRequestSchema,
+  STREAM_CARD_START,
   ThinkingLevel,
+  buildAssistantSystemInstruction,
   buildProtectedTaskIds,
+  buildStructuredCardFromDraft,
   callGeminiWithRetry,
   createGeminiClient,
+  extractStreamingCardBlock,
   mapGeminiError,
   normalizeChatRequest,
   sanitizeDraftItems,
@@ -1042,7 +1046,18 @@ All suggestions are drafts only and require explicit user approval.
       return c.json({ error: normalized.error }, 400);
     }
 
-    const { message, language, contextSummary, history, protectedTaskIds } = normalized.data;
+    const {
+      message,
+      language,
+      contextSummary,
+      history,
+      protectedTaskIds,
+      imageParts,
+      attachmentSummary,
+      behaviorMode,
+      responseStyle,
+      actionMode,
+    } = normalized.data;
     const isFa = language === 'fa' || /[\u0600-\u06FF]/.test(message);
 
     const apiKey = c.env.GEMINI_API_KEY?.trim();
@@ -1070,26 +1085,36 @@ All suggestions are drafts only and require explicit user approval.
         : [];
       const mergedProtectedIds = new Set<string>([...dbProtectedIds, ...protectedTaskIds]);
 
-      const systemInstruction = isFa
-        ? 'شما دستیار هوشمند Dayline هستید: آرام، عملی، غیردستوری و دقیق. تنها بر اساس داده‌های مجاز ارائه‌شده پاسخ دهید، هرگز ادعای تغییر خودکار داده‌های قفل‌شده نداشته باشید. اگر کاربر درخواست برنامه‌ریزی، زمان‌بندی، اولویت‌بندی یا شکستن اهداف به کارهای اجرایی داشت، علاوه بر پاسخ کوتاه در فیلد reply، پیشنهادهای ساخت‌یافته را در suggestedItems قرار دهید؛ در غیر این صورت suggestedItems را خالی بگذارید.'
-        : 'You are the Dayline personal planning assistant: calm, concise, non-judgmental, and practical. Base answers strictly on the permitted workspace context provided and respect protected/fixed items. Only populate suggestedItems when the user asks to plan, schedule, prioritize, or break down goals into tasks; otherwise leave suggestedItems empty.';
+      const systemInstruction = buildAssistantSystemInstruction(
+        isFa,
+        responseStyle,
+        behaviorMode,
+        false,
+        actionMode
+      );
 
       const historyText = history
         .map((h) => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.content}`)
         .join('\n');
 
-      const prompt = [
+      const promptText = [
         contextSummary ? `Permitted Workspace Context:\n${contextSummary}` : '',
+        attachmentSummary ? `User Attachments:\n${attachmentSummary}` : '',
         historyText ? `Recent Conversation:\n${historyText}` : '',
         `User: ${message}`,
       ]
         .filter(Boolean)
         .join('\n\n');
 
+      const contents: unknown =
+        imageParts.length > 0
+          ? [{ text: promptText }, ...imageParts.map((img) => ({ inlineData: img }))]
+          : promptText;
+
       const response = await callGeminiWithRetry(() =>
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          contents: prompt,
+          contents,
           config: {
             systemInstruction,
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -1110,10 +1135,12 @@ All suggestions are drafts only and require explicit user approval.
             items: ReturnType<typeof sanitizeDraftItems>;
           }
         | undefined;
+      let structuredCard: Record<string, unknown> | undefined;
 
       try {
         const parsedJson = JSON.parse(rawText) as {
           reply?: string;
+          cardKind?: string;
           draftSummary?: string;
           suggestedItems?: Array<Record<string, unknown>>;
         };
@@ -1135,16 +1162,230 @@ All suggestions are drafts only and require explicit user approval.
           if (actorOrResp.userId) {
             await saveAIDraftInDb(c.get('db'), actorOrResp.userId, draft);
           }
+          structuredCard = buildStructuredCardFromDraft(draft, parsedJson.cardKind, todayStr, isFa);
         }
       } catch {
         // Plain text fallback if non-JSON string was returned
       }
 
-      return c.json(draft ? { reply: replyText, draft } : { reply: replyText });
+      return c.json({
+        reply: replyText,
+        ...(draft ? { draft } : {}),
+        ...(structuredCard ? { structuredCard } : {}),
+      });
     } catch (err) {
       const mapped = mapGeminiError(err, isFa);
       return c.json({ error: mapped.error }, mapped.status as 400 | 403 | 404 | 429 | 502);
     }
+  });
+
+  app.post('/api/ai/chat/stream', async (c) => {
+    const actorOrResp = resolveAiActor(c);
+    if (actorOrResp instanceof Response) return actorOrResp;
+
+    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `ai-chat:${actorOrResp.rateKey}`, 30, 60);
+    if (!rl.allowed) {
+      return c.json({ error: 'Rate limit exceeded for Assistant.' }, 429);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const normalized = normalizeChatRequest(body);
+    if (!normalized.ok) {
+      return c.json({ error: normalized.error }, 400);
+    }
+
+    const {
+      message,
+      language,
+      contextSummary,
+      history,
+      protectedTaskIds,
+      imageParts,
+      attachmentSummary,
+      behaviorMode,
+      responseStyle,
+      actionMode,
+    } = normalized.data;
+    const isFa = language === 'fa' || /[\u0600-\u06FF]/.test(message);
+
+    const apiKey = c.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      return c.json(
+        {
+          error: isFa
+            ? 'کلید سرویس هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است. لطفاً کلید را در بخش Settings > Secrets وارد کنید.'
+            : 'GEMINI_API_KEY is not configured on the server. Please check Settings > Secrets.',
+        },
+        503
+      );
+    }
+
+    const gatewayUrl =
+      c.env.AI_GATEWAY_BASE_URL && isSafeHttpUrl(c.env.AI_GATEWAY_BASE_URL)
+        ? c.env.AI_GATEWAY_BASE_URL
+        : undefined;
+
+    const dbProtectedIds = actorOrResp.userId
+      ? await getProtectedAndDoneTaskIds(c.get('db'), actorOrResp.userId)
+      : [];
+    const mergedProtectedIds = new Set<string>([...dbProtectedIds, ...protectedTaskIds]);
+
+    const systemInstruction = buildAssistantSystemInstruction(
+      isFa,
+      responseStyle,
+      behaviorMode,
+      true,
+      actionMode
+    );
+
+    const historyText = history
+      .map((h) => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.content}`)
+      .join('\n');
+
+    const promptText = [
+      contextSummary ? `Permitted Workspace Context:\n${contextSummary}` : '',
+      attachmentSummary ? `User Attachments:\n${attachmentSummary}` : '',
+      historyText ? `Recent Conversation:\n${historyText}` : '',
+      `User: ${message}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const contents: unknown =
+      imageParts.length > 0
+        ? [{ text: promptText }, ...imageParts.map((img) => ({ inlineData: img }))]
+        : promptText;
+
+    const ai = (c.env.AI_CLIENT_FACTORY ?? createGeminiClient)(apiKey, gatewayUrl);
+    const encoder = new TextEncoder();
+
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const sendEvent = (payload: Record<string, unknown>) => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        };
+
+        try {
+          let fullBuffer = '';
+          let flushedProseLen = 0;
+          let foundCardDelimiter = false;
+
+          const flushSafeProse = (forceAll = false) => {
+            if (foundCardDelimiter) return;
+            const idx = fullBuffer.indexOf(STREAM_CARD_START);
+            if (idx !== -1) {
+              foundCardDelimiter = true;
+              const finalProse = fullBuffer.slice(flushedProseLen, idx);
+              if (finalProse.trimEnd().length > 0 || finalProse.length > 0) {
+                sendEvent({ type: 'delta', text: finalProse });
+              }
+              flushedProseLen = idx;
+              return;
+            }
+            if (forceAll) {
+              const tail = fullBuffer.slice(flushedProseLen);
+              if (tail.length > 0) {
+                sendEvent({ type: 'delta', text: tail });
+                flushedProseLen = fullBuffer.length;
+              }
+              return;
+            }
+            // Hold back up to STREAM_CARD_START.length chars so partial marker never leaks into UI prose
+            const safeEnd = Math.max(flushedProseLen, fullBuffer.length - STREAM_CARD_START.length);
+            if (safeEnd > flushedProseLen) {
+              const chunkText = fullBuffer.slice(flushedProseLen, safeEnd);
+              sendEvent({ type: 'delta', text: chunkText });
+              flushedProseLen = safeEnd;
+            }
+          };
+
+          if (typeof ai.models.generateContentStream === 'function') {
+            const genStream = await ai.models.generateContentStream({
+              model: 'gemini-4-hydrogen',
+              contents,
+              config: {
+                systemInstruction,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              },
+            });
+            for await (const part of genStream) {
+              const chunk = part?.text ?? '';
+              if (!chunk) continue;
+              fullBuffer += chunk;
+              flushSafeProse(false);
+            }
+          } else {
+            const resp = await callGeminiWithRetry(() =>
+              ai.models.generateContent({
+                model: 'gemini-4-hydrogen',
+                contents,
+                config: {
+                  systemInstruction,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                },
+              })
+            );
+            fullBuffer = (resp.text ?? '').trim();
+          }
+
+          flushSafeProse(true);
+
+          const { prose, cardJson } = extractStreamingCardBlock(fullBuffer);
+          const todayStr = new Date().toISOString().slice(0, 10);
+          let draft:
+            | {
+                id: string;
+                createdAt: string;
+                summary: string;
+                status: 'pending';
+                items: ReturnType<typeof sanitizeDraftItems>;
+              }
+            | undefined;
+          let structuredCard: Record<string, unknown> | undefined;
+
+          if (cardJson && Array.isArray(cardJson.suggestedItems)) {
+            const safeItems = sanitizeDraftItems(cardJson.suggestedItems, mergedProtectedIds, todayStr, isFa);
+            if (safeItems.length > 0) {
+              draft = {
+                id: `draft-chat-${Date.now()}`,
+                createdAt: new Date().toISOString(),
+                summary:
+                  cardJson.draftSummary?.trim() ||
+                  (isFa ? 'پیشنهادهای آماده تأیید از گفتگو' : 'Actionable suggestions from Assistant'),
+                status: 'pending',
+                items: safeItems,
+              };
+              if (actorOrResp.userId) {
+                await saveAIDraftInDb(c.get('db'), actorOrResp.userId, draft);
+              }
+              structuredCard = buildStructuredCardFromDraft(draft, cardJson.cardKind, todayStr, isFa);
+            }
+          }
+
+          sendEvent({
+            type: 'final',
+            reply: prose || (isFa ? 'پاسخ آماده شد.' : 'Plan ready.'),
+            ...(draft ? { draft } : {}),
+            ...(structuredCard ? { structuredCard } : {}),
+          });
+        } catch (err) {
+          const mapped = mapGeminiError(err, isFa);
+          sendEvent({ type: 'error', error: mapped.error });
+        } finally {
+          controller.close();
+        }
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      },
+    });
   });
 
   app.post('/api/ai/drafts/:id/apply', async (c) => {

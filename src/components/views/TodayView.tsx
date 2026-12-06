@@ -16,6 +16,7 @@ import {
   GraduationCap,
   HeartPulse,
   ListFilter,
+  Maximize2,
   MoreHorizontal,
   Pin,
   Play,
@@ -44,6 +45,7 @@ import {
   selectUpNextActivity,
   sortTasksByMode,
 } from '../../core/planner';
+import { parseQuickCapture } from '../../core/nlp';
 import { analyzeAndProposeSchedule, type ScheduleProposalItem } from '../../core/scheduler';
 import {
   DEFAULT_DASHBOARD_MODULES,
@@ -100,6 +102,7 @@ export const TodayView: React.FC = () => {
     softDeleteTask,
     deletePlan,
     deleteProject,
+    createTag,
     reorderTasksDrag,
     applyDailyRollover,
     applySmartScheduleProposals,
@@ -109,6 +112,7 @@ export const TodayView: React.FC = () => {
     openPlannerSection,
     openSettingsSection,
     openHealthSection,
+    openAssistantWithContext,
     openDetail,
     openQuickAddWithDefaults,
     updatePreferences,
@@ -125,6 +129,7 @@ export const TodayView: React.FC = () => {
   const [showCollapsedDone, setShowCollapsedDone] = useState(false);
   const [rolloverExpanded, setRolloverExpanded] = useState(false);
   const [customizeHomeOpen, setCustomizeHomeOpen] = useState(false);
+  const [proactiveNudgeDismissed, setProactiveNudgeDismissed] = useState(false);
 
   // Clean header icon popovers for My tasks
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
@@ -418,18 +423,49 @@ export const TodayView: React.FC = () => {
   const collapsedDoneTodayTasks =
     statusFilter === 'all' && completedVisibility === 'collapse_completed' ? allTodayCompletedTasks : [];
 
+  const inlineParsedNlp = useMemo(() => {
+    if (!store || !inlineAdding || inlineTaskTitle.trim().length < 2) return null;
+    if (!(store.preferences.quickAddPreferences?.nlpAutoDetect ?? true)) return null;
+    const p = parseQuickCapture(inlineTaskTitle, today, store.preferences.language, {
+      projects: store.projects.filter((pr) => !pr.deletedAt),
+      tags: store.tags.filter((tg) => !tg.deletedAt),
+      calendarSystem: store.preferences.primaryCalendar,
+      firstDayOfWeek: store.preferences.firstDayOfWeek,
+    });
+    return p.detectedChips.length > 0 ? p : null;
+  }, [store, inlineAdding, inlineTaskTitle, today]);
+
   const handleInlineAddTask = () => {
     const clean = inlineTaskTitle.trim();
     if (!clean) return;
-    createTask({
-      title: clean,
-      scheduledDate: today,
-      bucket: 'active',
-      estimatedMinutes: 25,
-      priority: 'none',
-    });
+    if (inlineParsedNlp && store) {
+      const resolvedTags = [...inlineParsedNlp.matchedTagIds];
+      for (const nm of inlineParsedNlp.tagNames) {
+        const created = createTag(nm, null);
+        if (created && !resolvedTags.includes(created.id)) resolvedTags.push(created.id);
+      }
+      createTask({
+        title: inlineParsedNlp.title || clean,
+        scheduledDate: inlineParsedNlp.scheduledDate ?? today,
+        startTime: inlineParsedNlp.startTime ?? null,
+        endTime: inlineParsedNlp.endTime ?? null,
+        estimatedMinutes: inlineParsedNlp.estimatedMinutes ?? 25,
+        priority: inlineParsedNlp.priority ?? 'none',
+        projectId: inlineParsedNlp.projectId ?? null,
+        tagIds: resolvedTags,
+        kind: inlineParsedNlp.kind === 'appointment' ? 'appointment' : inlineParsedNlp.kind === 'note' ? 'note' : 'task',
+        bucket: 'active',
+      });
+    } else {
+      createTask({
+        title: clean,
+        scheduledDate: today,
+        bucket: 'active',
+        estimatedMinutes: 25,
+        priority: 'none',
+      });
+    }
     setInlineTaskTitle('');
-    setInlineAdding(false);
   };
 
   const handleDropTask = (targetId: string) => {
@@ -752,6 +788,55 @@ export const TodayView: React.FC = () => {
             </span>
           </div>
         )}
+
+        {/* Subtle Proactive/Adaptive Assistant Nudge (only shown when enabled & overload/overdue detected) */}
+        {(() => {
+          const behaviorMode = preferences.assistantSettings?.behaviorMode ?? 'on_demand';
+          const alertsEnabled = preferences.assistantSettings?.proactiveAlertsEnabled ?? false;
+          const showNudge =
+            behaviorMode !== 'on_demand' &&
+            alertsEnabled &&
+            !proactiveNudgeDismissed &&
+            (workload.isOverloaded || overdueTasks.length >= 2);
+          if (!showNudge) return null;
+          const asstProactive = getTranslations(lang).assistant.proactive;
+          return (
+            <div
+              data-testid="today-proactive-assistant-nudge"
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--dl-brand)]/35 bg-[var(--dl-brand-tint)] px-3.5 py-2.5 text-xs"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold text-[var(--dl-ink)] truncate">{asstProactive.title}</div>
+                <p className="text-[11px] text-[var(--dl-ink-muted)] mt-0.5 leading-snug">{asstProactive.desc}</p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAssistantWithContext({
+                      prompt: isFa
+                        ? 'امروز حجم کارم زیاد است؛ لطفاً روزم را سبک‌تر و متعادل‌تر بچین.'
+                        : 'My workload is heavy today; please rebalance my schedule into a lighter, realistic plan.',
+                      mode: 'lighter_day',
+                      autoRun: true,
+                    })
+                  }
+                  className="rounded-lg bg-[var(--dl-accent)] px-3 py-1.5 text-[11px] font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)]"
+                >
+                  {asstProactive.ctaBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProactiveNudgeDismissed(true)}
+                  aria-label={asstProactive.dismissBtn}
+                  className="rounded-lg px-2 py-1.5 text-[11px] text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]"
+                >
+                  {asstProactive.dismissBtn}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Compact Collapsible Daily Rollover Banner (only when overdue items exist) */}
         {overdueTasks.length > 0 && (
@@ -1210,48 +1295,78 @@ export const TodayView: React.FC = () => {
         {/* Inline + Add task row */}
         <div className="border-b border-[var(--dl-border-soft)] py-2 px-1">
           {inlineAdding ? (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleInlineAddTask();
-              }}
-              className="flex items-center gap-2"
-            >
-              <Plus className="w-4 h-4 text-[var(--dl-primary-text)] shrink-0" />
-              <input
-                type="text"
-                autoFocus
-                data-testid="today-inline-add-input"
-                value={inlineTaskTitle}
-                onChange={(e) => setInlineTaskTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
+            <div className="space-y-1.5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleInlineAddTask();
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <Plus className="w-4 h-4 text-[var(--dl-primary-text)] shrink-0" />
+                <input
+                  type="text"
+                  autoFocus
+                  data-testid="today-inline-add-input"
+                  value={inlineTaskTitle}
+                  onChange={(e) => setInlineTaskTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setInlineAdding(false);
+                      setInlineTaskTitle('');
+                    }
+                  }}
+                  placeholder={isFa ? 'عنوان کار جدید (مثلاً فردا ساعت ۵ !high)…' : 'Task title (Enter to add & keep going)…'}
+                  className="flex-1 min-w-0 bg-transparent text-sm text-[var(--dl-ink)] placeholder:text-[var(--dl-ink-subtle)] focus:outline-none py-1"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const carryTitle = inlineTaskTitle;
                     setInlineAdding(false);
                     setInlineTaskTitle('');
-                  }
-                }}
-                placeholder={isFa ? 'عنوان کار جدید برای امروز...' : 'Task title for today...'}
-                className="flex-1 min-w-0 bg-transparent text-sm text-[var(--dl-ink)] placeholder:text-[var(--dl-ink-subtle)] focus:outline-none py-1"
-              />
-              <button
-                type="submit"
-                data-testid="today-inline-add-submit"
-                className="rounded-lg bg-[var(--dl-accent)] px-3 py-1 text-xs font-semibold text-[var(--dl-accent-ink)]"
-              >
-                {isFa ? 'افزودن' : 'Add'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setInlineAdding(false);
-                  setInlineTaskTitle('');
-                }}
-                aria-label={isFa ? 'لغو' : 'Cancel'}
-                className="p-1 text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </form>
+                    openQuickAddWithDefaults({ title: carryTitle, scheduledDate: today });
+                  }}
+                  aria-label={isFa ? 'باز کردن در افزودن سریع' : 'Expand to Quick Add'}
+                  title={isFa ? 'باز کردن در افزودن سریع' : 'Expand to Quick Add'}
+                  data-testid="today-inline-expand-qa"
+                  className="p-1.5 rounded-lg text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)] hover:text-[var(--dl-primary-text)]"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="submit"
+                  data-testid="today-inline-add-submit"
+                  className="rounded-lg bg-[var(--dl-accent)] px-3 py-1 text-xs font-semibold text-[var(--dl-accent-ink)]"
+                >
+                  {isFa ? 'افزودن' : 'Add'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInlineAdding(false);
+                    setInlineTaskTitle('');
+                  }}
+                  aria-label={isFa ? 'لغو' : 'Cancel'}
+                  className="p-1 text-[var(--dl-ink-muted)] hover:text-[var(--dl-ink)]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </form>
+              {inlineParsedNlp && (
+                <div className="flex flex-wrap items-center gap-1.5 ps-6 text-[11px] text-[var(--dl-primary-text)]">
+                  <span className="font-semibold">{inlineParsedNlp.title}</span>
+                  {inlineParsedNlp.detectedChips.map((ch) => (
+                    <span
+                      key={ch.id}
+                      className="rounded-md bg-[var(--dl-brand-tint)] px-1.5 py-0.5 font-medium"
+                    >
+                      {formatDigits(ch.label, digits)}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           ) : (
             <button
               type="button"
@@ -1733,23 +1848,40 @@ export const TodayView: React.FC = () => {
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-[var(--dl-border-soft)] pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--dl-border-soft)] pt-3">
               <button
                 type="button"
-                onClick={() => setSmartModalOpen(false)}
-                className="rounded-lg px-4 py-2 text-xs text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)] min-h-[40px]"
+                onClick={() => {
+                  setSmartModalOpen(false);
+                  openAssistantWithContext({
+                    prompt: isFa
+                      ? 'برنامه امروز را متناسب با ظرفیت و زمان‌های آزادم بهینه بچین.'
+                      : 'Plan and optimize my schedule for today around my fixed commitments.',
+                    autoRun: true,
+                  });
+                }}
+                className="rounded-lg border border-[var(--dl-border)] px-3 py-2 text-xs font-semibold text-[var(--dl-primary-text)] hover:bg-[var(--dl-surface-muted)] min-h-[40px]"
               >
-                {isFa ? 'انصراف' : 'Cancel'}
+                {getTranslations(lang).assistant.proactive.ctaBtn}
               </button>
-              {smartAnalysis.proposals.length > 0 && (
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleApplySmartSchedule}
-                  className="rounded-lg bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[40px]"
+                  onClick={() => setSmartModalOpen(false)}
+                  className="rounded-lg px-4 py-2 text-xs text-[var(--dl-ink-muted)] hover:bg-[var(--dl-surface-muted)] min-h-[40px]"
                 >
-                  {t.smartApplyBtn}
+                  {isFa ? 'انصراف' : 'Cancel'}
                 </button>
-              )}
+                {smartAnalysis.proposals.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleApplySmartSchedule}
+                    className="rounded-lg bg-[var(--dl-accent)] px-4 py-2 text-xs font-semibold text-[var(--dl-accent-ink)] hover:bg-[var(--dl-accent-hover)] min-h-[40px]"
+                  >
+                    {t.smartApplyBtn}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

@@ -82,6 +82,25 @@ async function handleApiViaHono(req: express.Request, res: express.Response) {
     res.setHeader(key, value);
   });
 
+  const contentType = fetchRes.headers.get('content-type') || '';
+  if (contentType.includes('text/event-stream') && fetchRes.body) {
+    res.flushHeaders?.();
+    const reader = fetchRes.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          res.write(Buffer.from(value));
+        }
+      }
+    } finally {
+      reader.releaseLock();
+      res.end();
+    }
+    return;
+  }
+
   const buf = Buffer.from(await fetchRes.arrayBuffer());
   res.send(buf);
 }

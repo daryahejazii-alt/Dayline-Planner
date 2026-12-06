@@ -720,6 +720,21 @@ export const AssistantDataAccessSchema = z.object({
 });
 export type AssistantDataAccess = z.infer<typeof AssistantDataAccessSchema>;
 
+export const AssistantBehaviorModeSchema = z.enum(['on_demand', 'proactive', 'adaptive']);
+export type AssistantBehaviorMode = z.infer<typeof AssistantBehaviorModeSchema>;
+
+export const AssistantResponseStyleSchema = z.enum(['concise', 'balanced', 'detailed']);
+export type AssistantResponseStyle = z.infer<typeof AssistantResponseStyleSchema>;
+
+export const AssistantSettingsSchema = z.object({
+  behaviorMode: AssistantBehaviorModeSchema.default('on_demand'),
+  responseStyle: AssistantResponseStyleSchema.default('balanced'),
+  streamingEnabled: z.boolean().default(true),
+  proactiveAlertsEnabled: z.boolean().default(true),
+  autoSuggestMemoryUpdates: z.boolean().default(false),
+});
+export type AssistantSettings = z.infer<typeof AssistantSettingsSchema>;
+
 export const AssistantMemoryNoteSchema = z.object({
   id: z.string(),
   label: z.string(),
@@ -742,6 +757,101 @@ export const AssistantMemorySchema = z.object({
 });
 export type AssistantMemory = z.infer<typeof AssistantMemorySchema>;
 
+export const AssistantAttachmentSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['dayline_item', 'image', 'file']),
+  entityKind: z.enum(['task', 'project', 'plan', 'habit', 'class']).optional(),
+  entityId: z.string().optional(),
+  title: z.string(),
+  subtitle: z.string().optional(),
+  mimeType: z.string().optional(),
+  textPreview: z.string().optional(),
+  dataUrl: z.string().optional(),
+});
+export type AssistantAttachment = z.infer<typeof AssistantAttachmentSchema>;
+
+export const AssistantPlanBlockCategorySchema = z.enum([
+  'deep_work',
+  'study',
+  'errand',
+  'rest',
+  'flexible',
+  'protected',
+]);
+export type AssistantPlanBlockCategory = z.infer<typeof AssistantPlanBlockCategorySchema>;
+
+export const AssistantAdjustedBlockSchema = z.object({
+  id: z.string(),
+  taskId: z.string().optional(),
+  action: z.enum(['schedule_task', 'create_task', 'break', 'flexible', 'protected']).default('schedule_task'),
+  title: z.string(),
+  categoryLabel: z.string().default('Focus'),
+  categoryKind: AssistantPlanBlockCategorySchema.default('deep_work'),
+  scheduledDate: z.string().optional(),
+  startTime: z.string(),
+  endTime: z.string(),
+  durationMinutes: z.number().int().min(5).max(480),
+  priority: PrioritySchema.optional(),
+  protected: z.boolean().default(false),
+  included: z.boolean().default(true),
+  reason: z.string().default(''),
+});
+export type AssistantAdjustedBlock = z.infer<typeof AssistantAdjustedBlockSchema>;
+
+export const AssistantStructuredCardItemSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  subtitle: z.string().optional(),
+  meta: z.string().optional(),
+  priority: PrioritySchema.optional(),
+  done: z.boolean().optional(),
+  targetTab: z.enum(['today', 'timeline', 'calendar', 'plan', 'assistant', 'more', 'settings']).optional(),
+  targetEntityKind: z.enum(['task', 'project', 'plan', 'habit', 'class']).optional(),
+  targetEntityId: z.string().optional(),
+});
+export type AssistantStructuredCardItem = z.infer<typeof AssistantStructuredCardItemSchema>;
+
+export const AssistantStructuredCardMetricSchema = z.object({
+  label: z.string(),
+  value: z.string(),
+  percent: z.number().min(0).max(100).optional(),
+  tone: z.enum(['primary', 'success', 'warning', 'neutral']).optional(),
+});
+export type AssistantStructuredCardMetric = z.infer<typeof AssistantStructuredCardMetricSchema>;
+
+export const AssistantStructuredCardSchema = z.object({
+  kind: z.enum([
+    'adjusted_day',
+    'weekly_preview',
+    'task_proposals',
+    'goal_breakdown',
+    'priority_list',
+    'workload_summary',
+    'progress_chart',
+    'before_after',
+    'conflict_warning',
+  ]),
+  title: z.string(),
+  subtitle: z.string().optional(),
+  draftId: z.string().optional(),
+  dateIso: z.string().optional(),
+  focusedMinutes: z.number().optional(),
+  breakFlexibleMinutes: z.number().optional(),
+  appliedAt: z.string().optional(),
+  adjustedBlocks: z.array(AssistantAdjustedBlockSchema).optional(),
+  items: z.array(AssistantStructuredCardItemSchema).optional(),
+  metrics: z.array(AssistantStructuredCardMetricSchema).optional(),
+  comparison: z
+    .object({
+      beforeTitle: z.string(),
+      beforeSummary: z.string(),
+      afterTitle: z.string(),
+      afterSummary: z.string(),
+    })
+    .optional(),
+});
+export type AssistantStructuredCard = z.infer<typeof AssistantStructuredCardSchema>;
+
 export const AssistantMessageSchema = z.object({
   id: z.string(),
   role: z.enum(['user', 'assistant']),
@@ -749,6 +859,10 @@ export const AssistantMessageSchema = z.object({
   createdAt: z.string(),
   draftId: z.string().optional(),
   source: z.enum(['gemini', 'local_planner']).optional(),
+  attachments: z.array(AssistantAttachmentSchema).optional(),
+  structuredCard: AssistantStructuredCardSchema.optional(),
+  status: z.enum(['streaming', 'done', 'error']).optional(),
+  errorDetail: z.string().optional(),
 });
 export type AssistantMessage = z.infer<typeof AssistantMessageSchema>;
 
@@ -857,6 +971,13 @@ export const UserPreferencesSchema = z.object({
     analytics: true,
     health: false,
     finance: false,
+  }),
+  assistantSettings: AssistantSettingsSchema.default({
+    behaviorMode: 'on_demand',
+    responseStyle: 'balanced',
+    streamingEnabled: true,
+    proactiveAlertsEnabled: true,
+    autoSuggestMemoryUpdates: false,
   }),
   assistantMemory: AssistantMemorySchema.default({
     sleepTime: '23:30',

@@ -7,11 +7,14 @@ import {
   LegacyV30BackupSchema,
   type ActiveFocusTimer,
   type AIDraft,
+  type AssistantAdjustedBlock,
+  type AssistantAttachment,
   type AssistantConversation,
   type AssistantDataAccess,
   type AssistantMemory,
   type AssistantMemoryNote,
   type AssistantMessage,
+  type AssistantSettings,
   type ClassException,
   type ClassSchedule,
   type DashboardModuleConfig,
@@ -121,6 +124,7 @@ export type SettingsSection =
   | 'account'
   | 'appearance'
   | 'notifications'
+  | 'assistant'
   | 'dashboard'
   | 'planner_layout'
   | 'scheduling'
@@ -204,6 +208,16 @@ export interface QuarantinedRecoveryState {
   error: string;
 }
 
+export type AssistantScreenMode = 'home' | 'conversation' | 'adjusted_day';
+
+export interface AssistantLaunchContext {
+  prompt?: string;
+  autoRun?: boolean;
+  attachments?: AssistantAttachment[];
+  quickActionId?: string;
+  mode?: 'lighter_day' | 'behind_schedule' | 'overdue_cleanup';
+}
+
 interface DaylineContextValue {
   store: DaylineStore | null;
   loading: boolean;
@@ -245,6 +259,13 @@ interface DaylineContextValue {
   setSearchOpen: (open: boolean) => void;
   aiModalOpen: boolean;
   setAiModalOpen: (open: boolean) => void;
+  assistantScreenMode: AssistantScreenMode;
+  setAssistantScreenMode: (mode: AssistantScreenMode) => void;
+  assistantActiveConvId: string;
+  setAssistantActiveConvId: (id: string) => void;
+  assistantLaunchContext: AssistantLaunchContext | null;
+  openAssistantWithContext: (opts?: AssistantLaunchContext) => void;
+  clearAssistantLaunchContext: () => void;
   onboardingOpen: boolean;
   setOnboardingOpen: (open: boolean) => void;
   notificationsOpen: boolean;
@@ -421,14 +442,26 @@ interface DaylineContextValue {
   resetPlannerModulesDefault: () => void;
   updateHealthSettings: (patch: Partial<HealthSettings>) => void;
   updateAssistantDataAccess: (patch: Partial<AssistantDataAccess>) => void;
+  updateAssistantSettings: (patch: Partial<AssistantSettings>) => void;
   updateAssistantMemory: (patch: Partial<AssistantMemory>) => void;
   upsertAssistantMemoryNote: (note: { id?: string; label: string; content: string; enabled?: boolean }) => void;
   deleteAssistantMemoryNote: (id: string) => void;
   createAssistantConversation: (title?: string) => string;
+  renameAssistantConversation: (id: string, title: string) => void;
   deleteAssistantConversation: (id: string) => void;
   addAssistantMessage: (
     conversationId: string,
     message: Omit<AssistantMessage, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ) => string;
+  updateAssistantMessage: (
+    conversationId: string,
+    messageId: string,
+    patch: Partial<AssistantMessage>
+  ) => void;
+  applyAdjustedDayPlan: (
+    blocks: AssistantAdjustedBlock[],
+    dateIso: string,
+    opts?: { draftId?: string; conversationId?: string; messageId?: string }
   ) => void;
   markNotificationsRead: (ids: string[]) => void;
   setAppLockPin: (pin: string | null) => Promise<void>;
@@ -614,7 +647,10 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const [quickAddOpen, setQuickAddOpenState] = useState(false);
   const [quickAddDefaults, setQuickAddDefaults] = useState<QuickAddDefaults | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpenState] = useState(false);
+  const [assistantScreenMode, setAssistantScreenModeState] = useState<AssistantScreenMode>('home');
+  const [assistantActiveConvId, setAssistantActiveConvId] = useState<string>('');
+  const [assistantLaunchContext, setAssistantLaunchContext] = useState<AssistantLaunchContext | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -632,6 +668,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       activeTab,
       plannerSection,
       settingsSection,
+      assistantScreenMode: activeTab === 'assistant' ? assistantScreenMode : 'home',
       overlay: searchOpen
         ? 'search'
         : quickAddOpen
@@ -666,6 +703,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     activeTab,
     plannerSection,
     settingsSection,
+    assistantScreenMode,
     searchOpen,
     quickAddOpen,
     aiModalOpen,
@@ -682,6 +720,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             activeTab?: NavTab;
             plannerSection?: PlannerSection;
             settingsSection?: SettingsSection;
+            assistantScreenMode?: AssistantScreenMode;
             overlay?: string | null;
           }
         | undefined;
@@ -689,16 +728,17 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       if (!nav) {
         setSearchOpen(false);
         setQuickAddOpenState(false);
-        setAiModalOpen(false);
+        setAiModalOpenState(false);
         setOnboardingOpen(false);
         setNotificationsOpen(false);
         setDetailStack([]);
+        setAssistantScreenModeState('home');
         setActiveTabState('today');
         return;
       }
       setSearchOpen(nav.overlay === 'search');
       setQuickAddOpenState(nav.overlay === 'quickAdd');
-      setAiModalOpen(nav.overlay === 'ai');
+      setAiModalOpenState(nav.overlay === 'ai');
       setOnboardingOpen(nav.overlay === 'onboarding');
       setNotificationsOpen(nav.overlay === 'notifications');
       if (nav.overlay !== 'detail') {
@@ -707,6 +747,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       if (nav.activeTab) setActiveTabState(nav.activeTab);
       if (nav.plannerSection) setPlannerSectionState(nav.plannerSection);
       if (nav.settingsSection) setSettingsSectionState(nav.settingsSection);
+      if (nav.assistantScreenMode) setAssistantScreenModeState(nav.assistantScreenMode);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -715,6 +756,38 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const setActiveTab = useCallback((tab: NavTab) => {
     setNotificationsOpen(false);
     setActiveTabState(tab);
+  }, []);
+
+  const setAssistantScreenMode = useCallback((mode: AssistantScreenMode) => {
+    setAssistantScreenModeState(mode);
+  }, []);
+
+  const setAiModalOpen = useCallback((open: boolean) => {
+    if (open) {
+      setNotificationsOpen(false);
+      setActiveTabState('assistant');
+      setAiModalOpenState(false);
+    } else {
+      setAiModalOpenState(false);
+    }
+  }, []);
+
+  const openAssistantWithContext = useCallback((opts?: AssistantLaunchContext) => {
+    setNotificationsOpen(false);
+    setDetailStack([]);
+    setSearchOpen(false);
+    setQuickAddOpenState(false);
+    if (opts) {
+      setAssistantLaunchContext(opts);
+      setAssistantScreenModeState(opts.autoRun ? 'conversation' : 'home');
+    } else {
+      setAssistantScreenModeState('home');
+    }
+    setActiveTabState('assistant');
+  }, []);
+
+  const clearAssistantLaunchContext = useCallback(() => {
+    setAssistantLaunchContext(null);
   }, []);
 
   const openDetail = useCallback((target: DetailTarget, opts?: { push?: boolean }) => {
@@ -4375,6 +4448,32 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  const updateAssistantSettings = useCallback(
+    (patch: Partial<AssistantSettings>) => {
+      mutateStore((prev, nowIso) => {
+        const currentSettings: AssistantSettings = prev.preferences.assistantSettings ?? {
+          behaviorMode: 'on_demand',
+          responseStyle: 'balanced',
+          streamingEnabled: true,
+          proactiveAlertsEnabled: true,
+          autoSuggestMemoryUpdates: false,
+        };
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          assistantSettings: {
+            ...currentSettings,
+            ...patch,
+          },
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
   const updateAssistantMemory = useCallback(
     (patch: Partial<AssistantMemory>) => {
       mutateStore((prev, nowIso) => {
@@ -4449,14 +4548,35 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         };
         const nextPrefs: UserPreferences = {
           ...prev.preferences,
-          assistantConversations: [conv, ...(prev.preferences.assistantConversations ?? [])].slice(0, 20),
+          assistantConversations: [conv, ...(prev.preferences.assistantConversations ?? [])].slice(0, 30),
         };
         return {
           next: { ...prev, preferences: nextPrefs },
           mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
         };
       });
+      setAssistantActiveConvId(id);
       return id;
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const renameAssistantConversation = useCallback(
+    (id: string, title: string) => {
+      const trimmed = title.trim();
+      if (!trimmed) return;
+      mutateStore((prev, nowIso) => {
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          assistantConversations: (prev.preferences.assistantConversations ?? []).map((c) =>
+            c.id === id ? { ...c, title: trimmed.slice(0, 80), updatedAt: nowIso } : c
+          ),
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
     },
     [mutateStore, makeMutation]
   );
@@ -4481,15 +4601,20 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     (
       conversationId: string,
       message: Omit<AssistantMessage, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
-    ) => {
+    ): string => {
+      const msgId = message.id ?? `msg-${crypto.randomUUID().slice(0, 8)}`;
       mutateStore((prev, nowIso) => {
         const msg: AssistantMessage = {
-          id: message.id ?? `msg-${crypto.randomUUID().slice(0, 8)}`,
+          id: msgId,
           role: message.role,
           content: message.content,
           createdAt: message.createdAt ?? nowIso,
           draftId: message.draftId,
           source: message.source,
+          attachments: message.attachments,
+          structuredCard: message.structuredCard,
+          status: message.status,
+          errorDetail: message.errorDetail,
         };
         const convs = prev.preferences.assistantConversations ?? [];
         const hasConv = convs.some((c) => c.id === conversationId);
@@ -4500,26 +4625,205 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
                     ...c,
                     title:
                       c.messages.length === 0 && msg.role === 'user'
-                        ? msg.content.slice(0, 40)
+                        ? msg.content.slice(0, 44)
                         : c.title,
                     updatedAt: nowIso,
-                    messages: [...c.messages, msg].slice(-40),
+                    messages: [...c.messages, msg].slice(-50),
                   }
                 : c
             )
           : [
               {
                 id: conversationId,
-                title: msg.role === 'user' ? msg.content.slice(0, 40) : 'Assistant',
+                title: msg.role === 'user' ? msg.content.slice(0, 44) : 'Assistant',
                 updatedAt: nowIso,
                 messages: [msg],
               },
               ...convs,
-            ].slice(0, 20);
+            ].slice(0, 30);
         const nextPrefs: UserPreferences = { ...prev.preferences, assistantConversations: updatedConvs };
         return {
           next: { ...prev, preferences: nextPrefs },
           mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+      return msgId;
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateAssistantMessage = useCallback(
+    (conversationId: string, messageId: string, patch: Partial<AssistantMessage>) => {
+      mutateStore((prev, nowIso) => {
+        const updatedConvs = (prev.preferences.assistantConversations ?? []).map((c) =>
+          c.id === conversationId
+            ? {
+                ...c,
+                updatedAt: nowIso,
+                messages: c.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m)),
+              }
+            : c
+        );
+        const nextPrefs: UserPreferences = { ...prev.preferences, assistantConversations: updatedConvs };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const applyAdjustedDayPlan = useCallback(
+    (
+      blocks: AssistantAdjustedBlock[],
+      dateIso: string,
+      opts?: { draftId?: string; conversationId?: string; messageId?: string }
+    ) => {
+      mutateStore((prev, nowIso) => {
+        const isFa = prev.preferences.language === 'fa';
+        let nextTasks = [...prev.tasks];
+        const newMutations: OutboxMutation[] = [];
+        let appliedCount = 0;
+
+        for (const blk of blocks) {
+          if (blk.included === false) continue;
+          if (blk.action === 'break' || blk.action === 'flexible' || blk.categoryKind === 'rest' || blk.categoryKind === 'flexible') {
+            continue;
+          }
+          const targetDate = blk.scheduledDate || dateIso;
+          if (blk.taskId) {
+            const target = nextTasks.find((t) => t.id === blk.taskId && !t.deletedAt && !t.archivedAt);
+            if (target && !target.protected && target.kind !== 'appointment' && !target.isHardDeadline && target.status === 'pending') {
+              const dateChanged = target.scheduledDate && target.scheduledDate !== targetDate;
+              const updated: Task = {
+                ...target,
+                scheduledDate: targetDate,
+                startTime: blk.startTime,
+                endTime: blk.endTime,
+                estimatedMinutes: blk.durationMinutes,
+                priority: blk.priority ?? target.priority,
+                bucket: 'active',
+                postponeCount: dateChanged ? (target.postponeCount ?? 0) + 1 : target.postponeCount,
+                scheduleHistory: [
+                  ...(target.scheduleHistory ?? []),
+                  {
+                    at: nowIso,
+                    fromDate: target.scheduledDate ?? null,
+                    toDate: targetDate,
+                    reason: isFa ? 'تنظیم‌شده توسط دستیار هوشمند' : 'Scheduled via AI Assistant',
+                  },
+                ].slice(-12),
+                version: target.version + 1,
+                updatedAt: nowIso,
+              };
+              nextTasks = nextTasks.map((t) => (t.id === updated.id ? updated : t));
+              newMutations.push(makeMutation(prev.deviceId, 'tasks', updated.id, 'upsert', updated, target.version, nowIso));
+              appliedCount += 1;
+            }
+          } else {
+            const created: Task = {
+              id: `task-${crypto.randomUUID()}`,
+              title: blk.title.trim() || (isFa ? 'بلوک تمرکز پیشنهادی' : 'Focused work block'),
+              scheduledDate: targetDate,
+              deadline: null,
+              planId: null,
+              startTime: blk.startTime,
+              endTime: blk.endTime,
+              estimatedMinutes: blk.durationMinutes,
+              actualMinutes: 0,
+              priority: blk.priority ?? 'medium',
+              isImportant: blk.priority === 'high' || blk.priority === 'urgent',
+              isUrgent: blk.priority === 'urgent',
+              isMainThree: false,
+              projectId: null,
+              notes: blk.reason ? (isFa ? `برنامه دستیار: ${blk.reason}` : `Assistant plan: ${blk.reason}`) : '',
+              status: 'pending',
+              kind: 'task',
+              bucket: 'active',
+              isHardDeadline: false,
+              blockedByIds: [],
+              links: [],
+              attachments: [],
+              postponeCount: 0,
+              scheduleHistory: [],
+              calendarEventId: null,
+              seriesId: null,
+              occurrenceDate: null,
+              reminderTime: null,
+              protected: false,
+              sortOrder: Date.now() + appliedCount * 10,
+              tagIds: [],
+              archivedAt: null,
+              version: 1,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            nextTasks = [created, ...nextTasks];
+            newMutations.push(makeMutation(prev.deviceId, 'tasks', created.id, 'upsert', created, 0, nowIso));
+            appliedCount += 1;
+          }
+        }
+
+        const nextDrafts = opts?.draftId
+          ? prev.aiDrafts.map((d) =>
+              d.id === opts.draftId
+                ? {
+                    ...d,
+                    status: 'applied' as const,
+                    items: d.items.map((it) => ({ ...it, itemStatus: 'approved' as const })),
+                  }
+                : d
+            )
+          : prev.aiDrafts;
+
+        const nextConvs =
+          opts?.conversationId && opts?.messageId
+            ? (prev.preferences.assistantConversations ?? []).map((c) =>
+                c.id === opts.conversationId
+                  ? {
+                      ...c,
+                      updatedAt: nowIso,
+                      messages: c.messages.map((m) =>
+                        m.id === opts.messageId && m.structuredCard
+                          ? {
+                              ...m,
+                              structuredCard: {
+                                ...m.structuredCard,
+                                appliedAt: nowIso,
+                                adjustedBlocks: blocks,
+                              },
+                            }
+                          : m
+                      ),
+                    }
+                  : c
+              )
+            : prev.preferences.assistantConversations;
+
+        const nextPrefs: UserPreferences =
+          nextConvs !== prev.preferences.assistantConversations
+            ? { ...prev.preferences, assistantConversations: nextConvs }
+            : prev.preferences;
+
+        if (nextPrefs !== prev.preferences) {
+          newMutations.push(makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso));
+        }
+
+        const toastText = isFa
+          ? `برنامه امروز (${appliedCount} مورد) به برنامه‌ریز اعمال شد`
+          : `Adjusted Day (${appliedCount} blocks) applied to Planner`;
+
+        return {
+          next: {
+            ...prev,
+            tasks: nextTasks,
+            aiDrafts: nextDrafts,
+            preferences: nextPrefs,
+          },
+          mutations: newMutations,
+          toastText,
+          undoable: true,
         };
       });
     },
@@ -5125,6 +5429,13 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       setSearchOpen,
       aiModalOpen,
       setAiModalOpen,
+      assistantScreenMode,
+      setAssistantScreenMode,
+      assistantActiveConvId,
+      setAssistantActiveConvId,
+      assistantLaunchContext,
+      openAssistantWithContext,
+      clearAssistantLaunchContext,
       onboardingOpen,
       setOnboardingOpen,
       notificationsOpen,
@@ -5258,12 +5569,16 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       resetPlannerModulesDefault,
       updateHealthSettings,
       updateAssistantDataAccess,
+      updateAssistantSettings,
       updateAssistantMemory,
       upsertAssistantMemoryNote,
       deleteAssistantMemoryNote,
       createAssistantConversation,
+      renameAssistantConversation,
       deleteAssistantConversation,
       addAssistantMessage,
+      updateAssistantMessage,
+      applyAdjustedDayPlan,
       markNotificationsRead,
       setAppLockPin,
       syncNow,
@@ -5313,6 +5628,13 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       openQuickAddWithDefaults,
       searchOpen,
       aiModalOpen,
+      setAiModalOpen,
+      assistantScreenMode,
+      setAssistantScreenMode,
+      assistantActiveConvId,
+      assistantLaunchContext,
+      openAssistantWithContext,
+      clearAssistantLaunchContext,
       onboardingOpen,
       notificationsOpen,
       toast,
@@ -5444,12 +5766,16 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       resetPlannerModulesDefault,
       updateHealthSettings,
       updateAssistantDataAccess,
+      updateAssistantSettings,
       updateAssistantMemory,
       upsertAssistantMemoryNote,
       deleteAssistantMemoryNote,
       createAssistantConversation,
+      renameAssistantConversation,
       deleteAssistantConversation,
       addAssistantMessage,
+      updateAssistantMessage,
+      applyAdjustedDayPlan,
       markNotificationsRead,
       setAppLockPin,
       syncNow,
