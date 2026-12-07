@@ -1,7 +1,17 @@
-import type { RecurrenceException, RecurrenceSeries, Task } from '../schema/dayline';
+import type {
+  AppLanguage,
+  CalendarSystem,
+  RecurrenceEndCondition,
+  RecurrenceException,
+  RecurrenceSeries,
+  RecurrenceType,
+  Task,
+} from '../schema/dayline';
 import {
   addDaysIso,
   diffDaysIso,
+  formatDateLabel,
+  formatDigits,
   getGregorianMonthLength,
   getSolarHijriMonthLength,
   getWeekday,
@@ -9,7 +19,142 @@ import {
   parseIsoDate,
   solarHijriToIso,
   toIsoDate,
+  WEEKDAYS_FA,
+  WEEKDAYS_SHORT_EN,
 } from './calendar';
+
+export interface RecurrenceDraftConfig {
+  type: RecurrenceType;
+  interval: number;
+  daysOfWeek: number[];
+  dayOfMonth?: number | null;
+  endCondition: RecurrenceEndCondition;
+  endDate?: string | null;
+  afterWeeks?: number | null;
+  afterCount?: number | null;
+  calendarSystem?: CalendarSystem;
+}
+
+export function validateRecurrenceConfig(
+  config: RecurrenceDraftConfig,
+  startDate: string,
+  lang: AppLanguage = 'en'
+): { valid: boolean; error?: string } {
+  const isFa = lang === 'fa';
+  if (!Number.isFinite(config.interval) || config.interval < 1) {
+    return {
+      valid: false,
+      error: isFa ? 'فاصله تکرار باید حداقل ۱ باشد.' : 'Repeat interval must be at least 1.',
+    };
+  }
+  if (config.endCondition === 'until_date') {
+    if (!config.endDate || !/^\d{4}-\d{2}-\d{2}$/.test(config.endDate)) {
+      return {
+        valid: false,
+        error: isFa ? 'تاریخ پایان معتبر انتخاب کنید.' : 'Please select a valid end date.',
+      };
+    }
+    if (startDate && config.endDate < startDate) {
+      return {
+        valid: false,
+        error: isFa ? 'تاریخ پایان نمی‌تواند قبل از تاریخ شروع باشد.' : 'End date cannot be earlier than the start date.',
+      };
+    }
+  }
+  if (config.endCondition === 'after_weeks' && (!config.afterWeeks || config.afterWeeks < 1)) {
+    return {
+      valid: false,
+      error: isFa ? 'تعداد هفته‌ها باید حداقل ۱ باشد.' : 'Number of weeks must be at least 1.',
+    };
+  }
+  if (config.endCondition === 'after_count' && (!config.afterCount || config.afterCount < 1)) {
+    return {
+      valid: false,
+      error: isFa ? 'تعداد تکرار باید حداقل ۱ باشد.' : 'Occurrence count must be at least 1.',
+    };
+  }
+  return { valid: true };
+}
+
+export function formatRecurrenceSummary(
+  config: RecurrenceDraftConfig,
+  lang: AppLanguage = 'en',
+  digitStyle: 'persian' | 'latin' = 'latin',
+  _firstDayOfWeek: 'saturday' | 'monday' = 'monday'
+): string {
+  const isFa = lang === 'fa';
+  const interval = Math.max(1, config.interval || 1);
+  let base = '';
+
+  if (config.type === 'daily') {
+    base =
+      interval === 1
+        ? isFa
+          ? 'هر روز'
+          : 'Every day'
+        : isFa
+          ? `هر ${formatDigits(interval, digitStyle)} روز`
+          : `Every ${formatDigits(interval, digitStyle)} days`;
+  } else if (config.type === 'weekdays') {
+    base = isFa ? 'روزهای کاری هفته' : 'Weekdays (Mon–Fri)';
+  } else if (config.type === 'weekly') {
+    const days = Array.from(new Set(config.daysOfWeek));
+    if (days.length > 0) {
+      const dayLabels = days.map((d) => (isFa ? WEEKDAYS_FA[d] : WEEKDAYS_SHORT_EN[d]));
+      if (interval === 1) {
+        base = isFa ? `هر ${dayLabels.join('، ')}` : `Every ${dayLabels.join(', ')}`;
+      } else {
+        base = isFa
+          ? `هر ${formatDigits(interval, digitStyle)} هفته (${dayLabels.join('، ')})`
+          : `Every ${formatDigits(interval, digitStyle)} weeks (${dayLabels.join(', ')})`;
+      }
+    } else {
+      base =
+        interval === 1
+          ? isFa
+            ? 'هر هفته'
+            : 'Every week'
+          : isFa
+            ? `هر ${formatDigits(interval, digitStyle)} هفته`
+            : `Every ${formatDigits(interval, digitStyle)} weeks`;
+    }
+  } else if (config.type === 'monthly') {
+    base =
+      interval === 1
+        ? isFa
+          ? 'هر ماه'
+          : 'Every month'
+        : isFa
+          ? `هر ${formatDigits(interval, digitStyle)} ماه`
+          : `Every ${formatDigits(interval, digitStyle)} months`;
+  } else {
+    base =
+      interval === 1
+        ? isFa
+          ? 'هر سال'
+          : 'Every year'
+        : isFa
+          ? `هر ${formatDigits(interval, digitStyle)} سال`
+          : `Every ${formatDigits(interval, digitStyle)} years`;
+  }
+
+  let endPart = '';
+  if (config.endCondition === 'after_weeks' && config.afterWeeks) {
+    endPart = isFa
+      ? `برای ${formatDigits(config.afterWeeks, digitStyle)} هفته`
+      : `for ${formatDigits(config.afterWeeks, digitStyle)} weeks`;
+  } else if (config.endCondition === 'after_count' && config.afterCount) {
+    endPart = isFa
+      ? `${formatDigits(config.afterCount, digitStyle)} بار`
+      : `${formatDigits(config.afterCount, digitStyle)} times`;
+  } else if (config.endCondition === 'until_date' && config.endDate) {
+    const cal = config.calendarSystem ?? (isFa ? 'solar_hijri' : 'gregorian');
+    const formattedDate = formatDateLabel(config.endDate, cal, digitStyle, true, lang);
+    endPart = isFa ? `تا ${formattedDate}` : `until ${formattedDate}`;
+  }
+
+  return endPart ? `${base} · ${endPart}` : base;
+}
 
 export interface GeneratedOccurrence {
   deterministicId: string;
@@ -137,7 +282,7 @@ export function generateOccurrencesForSeries(
           candidateDates.push(iso);
         }
         step += 1;
-        if (step > 200) break;
+        if (step > 2000) break;
       }
     } else {
       const startG = parseIsoDate(series.startDate);
@@ -151,7 +296,7 @@ export function generateOccurrencesForSeries(
           candidateDates.push(iso);
         }
         step += 1;
-        if (step > 200) break;
+        if (step > 2000) break;
       }
     }
   }
@@ -237,6 +382,7 @@ export function materializeRollingOccurrences(
         seriesId: series.id,
         occurrenceDate: occ.occurrenceDate,
         reminderTime: series.reminderTime,
+        reminders: series.reminders,
         protected: false,
         sortOrder: 1000,
         tagIds: series.tagIds ?? [],

@@ -2588,6 +2588,153 @@ export function buildTodayHourlyWindow(
   };
 }
 
+// ---------- Quick Add Free Slots & Overlap Detection ----------
+
+export interface FreeTimeSlotSuggestion {
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  label: string;
+}
+
+export interface TimeOverlapWarningItem {
+  id: string;
+  kind: 'task' | 'class';
+  title: string;
+  startTime: string;
+  endTime: string;
+}
+
+export function suggestFreeTimeSlots(
+  store: DaylineStore,
+  dateIso: string,
+  desiredDurationMinutes = 30
+): FreeTimeSlotSuggestion[] {
+  const workStartMin = Math.max(6, Math.min(20, store.preferences.workStartHour ?? 8)) * 60;
+  const workEndMin = Math.max(workStartMin / 60 + 2, Math.min(23, store.preferences.workEndHour ?? 22)) * 60;
+  const reqDur = Math.max(15, Math.min(240, desiredDurationMinutes || 30));
+
+  const busyIntervals: Array<[number, number]> = [];
+  for (const t of store.tasks) {
+    if (t.deletedAt || t.archivedAt || t.scheduledDate !== dateIso || !t.startTime || t.status === 'wont_do') {
+      continue;
+    }
+    const sMin = timeToMinutes(t.startTime);
+    const dur = t.estimatedMinutes > 0 ? t.estimatedMinutes : 30;
+    const eMin = t.endTime ? Math.max(sMin + 15, timeToMinutes(t.endTime)) : sMin + dur;
+    busyIntervals.push([sMin, eMin]);
+  }
+
+  const todayClasses = projectClassesForDateRange(store.classes, store.classExceptions, dateIso, dateIso).filter(
+    (c) => !c.cancelled
+  );
+  for (const cls of todayClasses) {
+    const sMin = timeToMinutes(cls.startTime);
+    const eMin = Math.max(sMin + 30, timeToMinutes(cls.endTime));
+    busyIntervals.push([sMin, eMin]);
+  }
+
+  busyIntervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of busyIntervals) {
+    const cs = Math.max(workStartMin, s);
+    const ce = Math.min(workEndMin, e);
+    if (ce <= cs) continue;
+    const prev = merged[merged.length - 1];
+    if (prev && cs <= prev[1]) {
+      prev[1] = Math.max(prev[1], ce);
+    } else {
+      merged.push([cs, ce]);
+    }
+  }
+
+  const gaps: Array<[number, number]> = [];
+  let cursor = workStartMin;
+  for (const [bs, be] of merged) {
+    if (bs - cursor >= reqDur) {
+      gaps.push([cursor, bs]);
+    }
+    cursor = Math.max(cursor, be);
+  }
+  if (workEndMin - cursor >= reqDur) {
+    gaps.push([cursor, workEndMin]);
+  }
+
+  const suggestions: FreeTimeSlotSuggestion[] = [];
+  for (const [gs, ge] of gaps) {
+    if (suggestions.length >= 6) break;
+    // Align start to 15-minute increment if needed
+    const alignedStart = Math.ceil(gs / 15) * 15;
+    if (ge - alignedStart >= reqDur) {
+      const slotEnd = alignedStart + reqDur;
+      const startStr = formatMinutesToHHMM(alignedStart);
+      const endStr = formatMinutesToHHMM(slotEnd);
+      suggestions.push({
+        startTime: startStr,
+        endTime: endStr,
+        durationMinutes: reqDur,
+        label: `${startStr} – ${endStr}`,
+      });
+    }
+  }
+
+  return suggestions;
+}
+
+export function detectTimeOverlapWarning(
+  store: DaylineStore,
+  dateIso: string,
+  startTime: string,
+  endTime?: string | null,
+  durationMinutes = 30
+): TimeOverlapWarningItem[] {
+  if (!startTime || !/^\d{2}:\d{2}$/.test(startTime)) return [];
+  const sMin = timeToMinutes(startTime);
+  const eMin =
+    endTime && /^\d{2}:\d{2}$/.test(endTime) && timeToMinutes(endTime) > sMin
+      ? timeToMinutes(endTime)
+      : Math.min(24 * 60, sMin + Math.max(15, durationMinutes || 30));
+
+  const overlaps: TimeOverlapWarningItem[] = [];
+  for (const t of store.tasks) {
+    if (t.deletedAt || t.archivedAt || t.scheduledDate !== dateIso || !t.startTime || t.status === 'wont_do') {
+      continue;
+    }
+    const bStart = timeToMinutes(t.startTime);
+    const dur = t.estimatedMinutes > 0 ? t.estimatedMinutes : 30;
+    const bEnd = t.endTime ? Math.max(bStart + 15, timeToMinutes(t.endTime)) : bStart + dur;
+    if (bStart < eMin && bEnd > sMin) {
+      overlaps.push({
+        id: t.id,
+        kind: 'task',
+        title: t.title,
+        startTime: t.startTime,
+        endTime: formatMinutesToHHMM(bEnd),
+      });
+    }
+  }
+
+  const todayClasses = projectClassesForDateRange(store.classes, store.classExceptions, dateIso, dateIso).filter(
+    (c) => !c.cancelled
+  );
+  for (const cls of todayClasses) {
+    const bStart = timeToMinutes(cls.startTime);
+    const bEnd = Math.max(bStart + 30, timeToMinutes(cls.endTime));
+    if (bStart < eMin && bEnd > sMin) {
+      overlaps.push({
+        id: cls.classId,
+        kind: 'class',
+        title: cls.title,
+        startTime: cls.startTime,
+        endTime: cls.endTime,
+      });
+    }
+  }
+
+  return overlaps;
+}
+
+
 
 
 

@@ -4,6 +4,7 @@ import {
   DEFAULT_DASHBOARD_MODULES,
   DEFAULT_MORE_MODULES,
   DEFAULT_PLANNER_MODULES,
+  DEFAULT_QUICK_ADD_PREFERENCES,
   type DaylineStore,
 } from '../schema/dayline';
 
@@ -83,6 +84,7 @@ export function createEmptyWorkspaceStore(deviceId = 'dev-web-primary'): Dayline
         showCyclePredictions: true,
         hideCycleDetailsPrivacy: false,
         healthKitBridgeNoteSeen: false,
+        hydrationGoalMl: null,
       },
       assistantDataAccess: {
         tasks: true,
@@ -114,6 +116,13 @@ export function createEmptyWorkspaceStore(deviceId = 'dev-web-primary'): Dayline
         notes: [],
       },
       assistantConversations: [],
+      quickAddPreferences: {
+        ...DEFAULT_QUICK_ADD_PREFERENCES,
+        pinnedShortcuts: [...DEFAULT_QUICK_ADD_PREFERENCES.pinnedShortcuts],
+        recentShortcutTypes: [...DEFAULT_QUICK_ADD_PREFERENCES.recentShortcutTypes],
+        favoriteTemplateIds: [],
+        continuousAddCarryOver: { ...DEFAULT_QUICK_ADD_PREFERENCES.continuousAddCarryOver },
+      },
     },
     lifeAreas: [],
     projects: [],
@@ -137,6 +146,7 @@ export function createEmptyWorkspaceStore(deviceId = 'dev-web-primary'): Dayline
     medicationLogs: [],
     exerciseLogs: [],
     menstrualCycles: [],
+    waterLogs: [],
     reusableLists: [],
     moneySettings: {
       currency: 'USD',
@@ -431,6 +441,7 @@ export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineSto
         showCyclePredictions: true,
         hideCycleDetailsPrivacy: false,
         healthKitBridgeNoteSeen: false,
+        hydrationGoalMl: null,
       },
       assistantDataAccess: {
         tasks: true,
@@ -462,6 +473,13 @@ export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineSto
         notes: [],
       },
       assistantConversations: [],
+      quickAddPreferences: {
+        ...DEFAULT_QUICK_ADD_PREFERENCES,
+        pinnedShortcuts: [...DEFAULT_QUICK_ADD_PREFERENCES.pinnedShortcuts],
+        recentShortcutTypes: [...DEFAULT_QUICK_ADD_PREFERENCES.recentShortcutTypes],
+        favoriteTemplateIds: [],
+        continuousAddCarryOver: { ...DEFAULT_QUICK_ADD_PREFERENCES.continuousAddCarryOver },
+      },
     },
     lifeAreas: [
       { id: 'area-career', title: 'Work & Product', color: '#142D50', version: 1, updatedAt: nowIso, deletedAt: null },
@@ -913,9 +931,13 @@ export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineSto
         id: 'tpl-morning',
         title: 'Focused Morning Kickoff',
         description: '15-minute routine to set daily priorities and clear blockers',
+        category: 'personal',
+        pinned: true,
+        defaultTime: '08:30',
+        defaultProjectId: null,
         items: [
-          { title: 'Pick your Main Three priorities', estimatedMinutes: 10, priority: 'high', isImportant: true, isUrgent: true, subtasks: ['Check deadlines in the next 48 hours'] },
-          { title: 'Triage messages and Inbox', estimatedMinutes: 15, priority: 'medium', isImportant: false, isUrgent: true, subtasks: [] },
+          { title: 'Pick your Main Three priorities', kind: 'task', estimatedMinutes: 10, priority: 'high', isImportant: true, isUrgent: true, subtasks: ['Check deadlines in the next 48 hours'] },
+          { title: 'Triage messages and Inbox', kind: 'task', estimatedMinutes: 15, priority: 'medium', isImportant: false, isUrgent: true, subtasks: [] },
         ],
         version: 1,
         updatedAt: nowIso,
@@ -925,9 +947,13 @@ export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineSto
         id: 'tpl-weekly-review',
         title: 'Weekly Review Checklist',
         description: 'Evaluate goal progress, log energy, and plan next week',
+        category: 'work',
+        pinned: false,
+        defaultTime: '17:00',
+        defaultProjectId: null,
         items: [
-          { title: "Review overdue tasks and decide Won't do", estimatedMinutes: 20, priority: 'high', isImportant: true, isUrgent: false, subtasks: [] },
-          { title: 'Log weekly variable expenses summary', estimatedMinutes: 15, priority: 'medium', isImportant: true, isUrgent: false, subtasks: [] },
+          { title: "Review overdue tasks and decide Won't do", kind: 'task', estimatedMinutes: 20, priority: 'high', isImportant: true, isUrgent: false, subtasks: [] },
+          { title: 'Log weekly variable expenses summary', kind: 'task', estimatedMinutes: 15, priority: 'medium', isImportant: true, isUrgent: false, subtasks: [] },
         ],
         version: 1,
         updatedAt: nowIso,
@@ -1051,6 +1077,7 @@ export function createInitialSeedStore(deviceId = 'dev-web-primary'): DaylineSto
       },
     ],
     menstrualCycles: [],
+    waterLogs: [],
     reusableLists: [
       {
         id: 'list-travel',

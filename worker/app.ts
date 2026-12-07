@@ -1,6 +1,8 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
+  AICaptureRequestSchema,
+  AI_CAPTURE_RESPONSE_SCHEMA,
   AI_CHAT_RESPONSE_SCHEMA,
   AI_PLAN_RESPONSE_SCHEMA,
   AIPlanRequestSchema,
@@ -15,6 +17,7 @@ import {
   extractStreamingCardBlock,
   mapGeminiError,
   normalizeChatRequest,
+  sanitizeCapturedItems,
   sanitizeDraftItems,
 } from './ai/gemini';
 import { DaylineStoreSchema, OutboxMutationSchema } from '../src/schema/dayline';
@@ -1386,6 +1389,97 @@ All suggestions are drafts only and require explicit user approval.
         'X-Accel-Buffering': 'no',
       },
     });
+  });
+
+  app.post('/api/ai/capture', async (c) => {
+    const actorOrResp = resolveAiActor(c);
+    if (actorOrResp instanceof Response) return actorOrResp;
+
+    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `ai-capture:${actorOrResp.rateKey}`, 30, 60);
+    if (!rl.allowed) {
+      return c.json({ error: 'Rate limit exceeded for AI Smart Capture.' }, 429);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = AICaptureRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid AI capture request payload.' }, 400);
+    }
+
+    const { text, language, todayIso, primaryCalendar, defaultCurrency, projects, tags } = parsed.data;
+    const isFa = language === 'fa' || /[\u0600-\u06FF]/.test(text);
+
+    const apiKey = c.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      return c.json(
+        {
+          error: isFa
+            ? 'کلید سرویس هوش مصنوعی (GEMINI_API_KEY) در Settings > Secrets تنظیم نشده است.'
+            : 'GEMINI_API_KEY is not configured. Please add it in Settings > Secrets.',
+        },
+        503
+      );
+    }
+
+    const defaultDate = todayIso ?? new Date().toISOString().slice(0, 10);
+    const gatewayUrl =
+      c.env.AI_GATEWAY_BASE_URL && isSafeHttpUrl(c.env.AI_GATEWAY_BASE_URL)
+        ? c.env.AI_GATEWAY_BASE_URL
+        : undefined;
+
+    try {
+      const ai = (c.env.AI_CLIENT_FACTORY ?? createGeminiClient)(apiKey, gatewayUrl);
+      const projList = (projects ?? []).map((p) => p.title).join(', ');
+      const tagList = (tags ?? []).map((t) => `#${t.name}`).join(', ');
+      const prompt = [
+        isFa
+          ? 'متن زیر را به یک یا چند آیتم ساختاریافته در اپلیکیشن برنامه‌ریزی تبدیل کن (task, appointment, note, expense, income, water, habit).'
+          : 'Extract one or more structured items from the user quick-capture input (task, appointment, note, expense, income, water, habit).',
+        `Reference today ISO: ${defaultDate}`,
+        `Primary calendar: ${primaryCalendar ?? (isFa ? 'solar_hijri' : 'gregorian')}`,
+        `Default currency: ${defaultCurrency ?? 'USD'}`,
+        projList ? `Known projects: ${projList}` : '',
+        tagList ? `Known tags: ${tagList}` : '',
+        `Input:\n${text}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: AI_CAPTURE_RESPONSE_SCHEMA,
+          },
+        })
+      );
+
+      const rawText = (response.text ?? '').trim();
+      const parsedOut = JSON.parse(rawText || '{}') as {
+        summary?: string;
+        items?: Array<Record<string, unknown>>;
+      };
+
+      const sanitized = sanitizeCapturedItems(
+        parsedOut.items,
+        defaultDate,
+        defaultCurrency ?? 'USD',
+        projects ?? []
+      );
+
+      return c.json({
+        summary:
+          parsedOut.summary?.trim() ||
+          (isFa ? `${sanitized.length} مورد استخراج شد.` : `Extracted ${sanitized.length} item(s).`),
+        items: sanitized,
+      });
+    } catch (err) {
+      const mapped = mapGeminiError(err, isFa);
+      return c.json({ error: mapped.error }, mapped.status as 400 | 403 | 404 | 429 | 502);
+    }
   });
 
   app.post('/api/ai/drafts/:id/apply', async (c) => {

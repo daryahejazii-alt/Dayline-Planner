@@ -3,6 +3,7 @@ import {
   DEFAULT_DASHBOARD_MODULES,
   DEFAULT_MORE_MODULES,
   DEFAULT_PLANNER_MODULES,
+  DEFAULT_QUICK_ADD_PREFERENCES,
   DaylineStoreSchema,
   LegacyV30BackupSchema,
   type ActiveFocusTimer,
@@ -36,7 +37,10 @@ import {
   type OutboxMutation,
   type Plan,
   type PlannerModuleConfig,
+  type Priority,
   type Project,
+  type QuickAddCaptureType,
+  type QuickAddPreferences,
   type RecurrenceSeries,
   type Reflection,
   type ReusableList,
@@ -51,8 +55,10 @@ import {
   type TagSection,
   type Task,
   type TaskStatus,
+  type Template,
   type UserPreferences,
   type ViewPreferences,
+  type WaterLog,
 } from '../schema/dayline';
 import {
   claimLegacyHubOnServer,
@@ -85,6 +91,7 @@ import {
   type HlcState,
 } from '../core/syncEngine';
 import { addDaysIso, todayIso } from '../core/calendar';
+import type { ParsedQuickCapture } from '../core/nlp';
 import { materializeRollingOccurrences } from '../core/recurrence';
 import { computeReorderedSortOrders, wouldCreateDependencyCycle } from '../core/planner';
 import { parseICSFileToEvents } from '../core/ics';
@@ -123,6 +130,7 @@ export type SettingsSection =
   | 'launcher'
   | 'account'
   | 'appearance'
+  | 'quick_add'
   | 'notifications'
   | 'assistant'
   | 'dashboard'
@@ -163,31 +171,22 @@ export interface DetailTarget {
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'offline' | 'pending' | 'error';
 
-export type QuickAddEntityType =
-  | 'task'
-  | 'appointment'
-  | 'note'
-  | 'expense'
-  | 'income'
-  | 'project'
-  | 'goal'
-  | 'class'
-  | 'medication'
-  | 'exercise'
-  | 'cycle'
-  | 'habit'
-  | 'list';
+export type QuickAddEntityType = QuickAddCaptureType;
 
 export interface QuickAddDefaults {
+  title?: string;
   scheduledDate?: string | null;
   startTime?: string;
   endTime?: string;
   estimatedMinutes?: number;
+  priority?: Priority;
   planId?: string | null;
   projectId?: string | null;
   kind?: 'task' | 'appointment' | 'note';
   defaultType?: QuickAddEntityType;
   bucket?: Task['bucket'];
+  subpanel?: string | null;
+  batchMode?: boolean;
 }
 
 export interface GooglePendingCreateState {
@@ -255,6 +254,9 @@ interface DaylineContextValue {
   setQuickAddOpen: (open: boolean) => void;
   quickAddDefaults: QuickAddDefaults | null;
   openQuickAddWithDefaults: (defaults: QuickAddDefaults) => void;
+  openQuickAddContextual: () => void;
+  quickAddSubpanel: string | null;
+  setQuickAddSubpanel: (panel: string | null) => void;
   searchOpen: boolean;
   setSearchOpen: (open: boolean) => void;
   aiModalOpen: boolean;
@@ -320,7 +322,7 @@ interface DaylineContextValue {
   duplicateProject: (id: string) => void;
   deleteProject: (id: string) => void;
   restoreProject: (id: string) => void;
-  createTag: (name: string, parentId: string | null, color?: string, section?: TagSection) => void;
+  createTag: (name: string, parentId: string | null, color?: string, section?: TagSection) => Tag | null;
   updateTag: (id: string, patch: Partial<Tag>) => void;
   deleteTag: (id: string) => void;
   createSeasonGoal: (seasonId: string, title: string, targetCount: number, unit: string) => void;
@@ -328,6 +330,14 @@ interface DaylineContextValue {
   deleteSeasonGoal: (goalId: string) => void;
   incrementSeasonGoal: (goalId: string, delta: number) => void;
   applyTemplateToDay: (templateId: string, dateIso: string) => void;
+  createTemplate: (input: Omit<Template, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => Template | null;
+  updateTemplate: (id: string, patch: Partial<Template>) => void;
+  duplicateTemplate: (id: string) => void;
+  deleteTemplate: (id: string) => void;
+  captureBatchItems: (
+    items: ParsedQuickCapture[],
+    defaults?: { scheduledDate?: string | null; projectId?: string | null; priority?: Priority; tagIds?: string[] }
+  ) => number;
 
   // Habits
   createHabit: (input: Partial<Habit> & { title: string }) => void;
@@ -390,6 +400,8 @@ interface DaylineContextValue {
     exercises: Array<Omit<ExerciseLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>>,
     cycles: Array<Omit<MenstrualCycleLog, 'id' | 'version' | 'updatedAt' | 'deletedAt'>>
   ) => void;
+  logWater: (amountMl: number, date?: string, note?: string) => WaterLog | null;
+  deleteWaterLog: (id: string) => void;
 
   createReusableList: (input: Omit<ReusableList, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
   updateReusableList: (id: string, patch: Partial<ReusableList>) => void;
@@ -429,6 +441,8 @@ interface DaylineContextValue {
 
   // Preferences, Home Widgets, Assistant, Notifications, App Lock & Sync
   updatePreferences: (patch: Partial<UserPreferences>) => void;
+  updateQuickAddPreferences: (patch: Partial<QuickAddPreferences>) => void;
+  recordQuickAddShortcutUsage: (type: QuickAddEntityType) => void;
   saveCustomTheme: (name: string) => void;
   deleteCustomTheme: (id: string) => void;
   restoreDefaultAppearance: () => void;
@@ -506,6 +520,7 @@ const COLLECTION_KEYS = [
   'medicationLogs',
   'exerciseLogs',
   'menstrualCycles',
+  'waterLogs',
   'reusableLists',
   'moneyEntries',
   'financialAccounts',
@@ -646,6 +661,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   const [isOnline, setIsOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
   const [quickAddOpen, setQuickAddOpenState] = useState(false);
   const [quickAddDefaults, setQuickAddDefaults] = useState<QuickAddDefaults | null>(null);
+  const [quickAddSubpanel, setQuickAddSubpanelState] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [aiModalOpen, setAiModalOpenState] = useState(false);
   const [assistantScreenMode, setAssistantScreenModeState] = useState<AssistantScreenMode>('home');
@@ -682,6 +698,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
                 : detailStack.length > 0
                   ? 'detail'
                   : null,
+      quickAddSubpanel: quickAddOpen ? quickAddSubpanel : null,
       detailDepth: detailStack.length,
     };
     const key = JSON.stringify(snap);
@@ -706,6 +723,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     assistantScreenMode,
     searchOpen,
     quickAddOpen,
+    quickAddSubpanel,
     aiModalOpen,
     onboardingOpen,
     notificationsOpen,
@@ -722,12 +740,14 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             settingsSection?: SettingsSection;
             assistantScreenMode?: AssistantScreenMode;
             overlay?: string | null;
+            quickAddSubpanel?: string | null;
           }
         | undefined;
       isHandlingPopStateRef.current = true;
       if (!nav) {
         setSearchOpen(false);
         setQuickAddOpenState(false);
+        setQuickAddSubpanelState(null);
         setAiModalOpenState(false);
         setOnboardingOpen(false);
         setNotificationsOpen(false);
@@ -738,6 +758,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       }
       setSearchOpen(nav.overlay === 'search');
       setQuickAddOpenState(nav.overlay === 'quickAdd');
+      setQuickAddSubpanelState(nav.overlay === 'quickAdd' ? nav.quickAddSubpanel ?? null : null);
       setAiModalOpenState(nav.overlay === 'ai');
       setOnboardingOpen(nav.overlay === 'onboarding');
       setNotificationsOpen(nav.overlay === 'notifications');
@@ -854,15 +875,72 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const setQuickAddSubpanel = useCallback((panel: string | null) => {
+    setQuickAddSubpanelState(panel);
+  }, []);
+
   const setQuickAddOpen = useCallback((open: boolean) => {
-    if (!open) setQuickAddDefaults(null);
+    if (!open) {
+      setQuickAddDefaults(null);
+      setQuickAddSubpanelState(null);
+    }
     setQuickAddOpenState(open);
   }, []);
 
   const openQuickAddWithDefaults = useCallback((defaults: QuickAddDefaults) => {
     setQuickAddDefaults(defaults);
+    setQuickAddSubpanelState(defaults.subpanel ?? null);
     setQuickAddOpenState(true);
   }, []);
+
+  const openQuickAddContextual = useCallback(() => {
+    const qa = store?.preferences.quickAddPreferences ?? DEFAULT_QUICK_ADD_PREFERENCES;
+    const today = todayIso();
+    const prefDate =
+      qa.defaultTaskDate === 'tomorrow'
+        ? addDaysIso(today, 1)
+        : qa.defaultTaskDate === 'none'
+          ? null
+          : today;
+
+    let nextDefaults: QuickAddDefaults = {
+      defaultType: qa.defaultType,
+      scheduledDate: prefDate,
+      priority: qa.defaultPriority,
+      projectId: qa.defaultProjectId ?? null,
+    };
+
+    if (qa.contextAwareDefaults) {
+      if (activeTab === 'plan') {
+        if (plannerSection === 'finance' || plannerSection === 'budget') {
+          nextDefaults = { ...nextDefaults, defaultType: 'expense' };
+        } else if (plannerSection === 'habits') {
+          nextDefaults = { ...nextDefaults, defaultType: 'habit' };
+        } else if (plannerSection === 'focus') {
+          nextDefaults = { ...nextDefaults, defaultType: 'focus' };
+        } else if (plannerSection === 'projects') {
+          nextDefaults = { ...nextDefaults, defaultType: 'project' };
+        } else if (plannerSection === 'lists') {
+          nextDefaults = { ...nextDefaults, defaultType: 'list' };
+        } else if (plannerSection === 'templates') {
+          nextDefaults = { ...nextDefaults, subpanel: 'templates' };
+        } else if (plannerSection === 'inbox') {
+          nextDefaults = { ...nextDefaults, defaultType: 'task', scheduledDate: null, bucket: 'inbox' };
+        } else if (plannerSection === 'health') {
+          const mapHealthType: Record<HealthSubsection, QuickAddEntityType> = {
+            overview: 'water',
+            medicine: 'medication',
+            cycle: 'cycle',
+            exercise: 'exercise',
+            import: 'exercise',
+          };
+          nextDefaults = { ...nextDefaults, defaultType: mapHealthType[healthSubsection] ?? 'water' };
+        }
+      }
+    }
+
+    openQuickAddWithDefaults(nextDefaults);
+  }, [store?.preferences.quickAddPreferences, activeTab, plannerSection, healthSubsection, openQuickAddWithDefaults]);
 
   const openPlannerSection = useCallback((sec: PlannerSection) => {
     setPlannerSection(sec);
@@ -977,6 +1055,27 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       mounted = false;
     };
   }, []);
+
+  // PWA Web Share Target prefill support
+  useEffect(() => {
+    if (loading || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const sTitle = params.get('share_title')?.trim() ?? '';
+    const sText = params.get('share_text')?.trim() ?? '';
+    const sUrl = params.get('share_url')?.trim() ?? '';
+    if (sTitle || sText || sUrl) {
+      const combined = [sTitle, sText, sUrl].filter(Boolean).join(' ').trim();
+      if (combined) {
+        openQuickAddWithDefaults({ title: combined });
+      }
+      params.delete('share_title');
+      params.delete('share_text');
+      params.delete('share_url');
+      const cleaned = params.toString();
+      const nextUrl = `${window.location.pathname}${cleaned ? `?${cleaned}` : ''}${window.location.hash}`;
+      window.history.replaceState(window.history.state, '', nextUrl);
+    }
+  }, [loading, openQuickAddWithDefaults]);
 
   const mutateStore = useCallback(
     (
@@ -1401,6 +1500,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
         seriesId: input.seriesId ?? null,
         occurrenceDate: input.occurrenceDate ?? null,
         reminderTime: input.reminderTime ?? null,
+        reminders: input.reminders,
         protected: input.protected ?? false,
         sortOrder: input.sortOrder ?? maxOrder + 100,
         tagIds: input.tagIds ?? [],
@@ -2104,19 +2204,20 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   );
 
   const createTag = useCallback(
-    (name: string, parentId: string | null, color = '#142D50', section: TagSection = 'all') => {
-      if (!name.trim()) return;
-      mutateStore((prev, nowIso) => {
-        const tag: Tag = {
-          id: `tag-${crypto.randomUUID()}`,
-          name: name.trim(),
-          parentId,
-          color,
-          section,
-          version: 1,
-          updatedAt: nowIso,
-          deletedAt: null,
-        };
+    (name: string, parentId: string | null, color = '#142D50', section: TagSection = 'all'): Tag | null => {
+      if (!name.trim()) return null;
+      const nowIso = new Date().toISOString();
+      const tag: Tag = {
+        id: `tag-${crypto.randomUUID()}`,
+        name: name.trim(),
+        parentId,
+        color,
+        section,
+        version: 1,
+        updatedAt: nowIso,
+        deletedAt: null,
+      };
+      mutateStore((prev) => {
         const tr = getTranslations(prev.preferences.language).context;
         return {
           next: { ...prev, tags: [...prev.tags, tag] },
@@ -2124,6 +2225,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           toastText: tr.tagCreated(tag.name),
         };
       });
+      return tag;
     },
     [mutateStore, makeMutation]
   );
@@ -2250,7 +2352,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             scheduledDate: dateIso,
             deadline: null,
             planId: null,
-            startTime: null,
+            startTime: idx === 0 ? tpl.defaultTime ?? null : null,
             endTime: null,
             estimatedMinutes: item.estimatedMinutes,
             actualMinutes: 0,
@@ -2258,10 +2360,10 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
             isImportant: item.isImportant,
             isUrgent: item.isUrgent,
             isMainThree: false,
-            projectId: null,
+            projectId: tpl.defaultProjectId ?? null,
             notes: tr.templateNote(tpl.title),
             status: 'pending',
-            kind: 'task',
+            kind: item.kind ?? 'task',
             bucket: 'active',
             isHardDeadline: false,
             blockedByIds: [],
@@ -2309,6 +2411,220 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           toastText: tr.templateApplied(tpl.title),
         };
       });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const createTemplate = useCallback(
+    (input: Omit<Template, 'id' | 'version' | 'updatedAt' | 'deletedAt'>): Template | null => {
+      if (!input.title.trim()) return null;
+      const nowIso = new Date().toISOString();
+      const tpl: Template = {
+        ...input,
+        id: `tpl-${crypto.randomUUID()}`,
+        title: input.title.trim(),
+        version: 1,
+        updatedAt: nowIso,
+        deletedAt: null,
+      };
+      mutateStore((prev) => ({
+        next: { ...prev, templates: [tpl, ...prev.templates] },
+        mutations: [makeMutation(prev.deviceId, 'templates', tpl.id, 'upsert', tpl, 0, nowIso)],
+        toastText: prev.preferences.language === 'fa' ? `قالب «${tpl.title}» ذخیره شد` : `Saved template "${tpl.title}"`,
+      }));
+      return tpl;
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const updateTemplate = useCallback(
+    (id: string, patch: Partial<Template>) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const templates = prev.templates.map((t) => {
+          if (t.id !== id) return t;
+          const u: Template = { ...t, ...patch, version: t.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'templates', u.id, 'upsert', u, t.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, templates }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const duplicateTemplate = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const orig = prev.templates.find((t) => t.id === id && !t.deletedAt);
+        if (!orig) return { next: prev };
+        const copy: Template = {
+          ...orig,
+          id: `tpl-${crypto.randomUUID()}`,
+          title: `${orig.title} (${prev.preferences.language === 'fa' ? 'کپی' : 'Copy'})`,
+          pinned: false,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+        return {
+          next: { ...prev, templates: [copy, ...prev.templates] },
+          mutations: [makeMutation(prev.deviceId, 'templates', copy.id, 'upsert', copy, 0, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteTemplate = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const templates = prev.templates.map((t) => {
+          if (t.id !== id) return t;
+          const u = { ...t, deletedAt: nowIso, version: t.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'templates', u.id, 'delete', u, t.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, templates }, mutations: muts, undoable: true };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const captureBatchItems = useCallback(
+    (
+      items: ParsedQuickCapture[],
+      defaults?: { scheduledDate?: string | null; projectId?: string | null; priority?: Priority; tagIds?: string[] }
+    ): number => {
+      if (items.length === 0) return 0;
+      let count = 0;
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const newTasks: Task[] = [];
+        const newMoney: MoneyEntry[] = [];
+        const newWater: WaterLog[] = [];
+        const newHabits: Habit[] = [];
+        const today = todayIso();
+        const isFa = prev.preferences.language === 'fa';
+
+        items.forEach((item, idx) => {
+          count += 1;
+          if (item.entityType === 'water') {
+            const wl: WaterLog = {
+              id: `water-${crypto.randomUUID()}`,
+              date: item.scheduledDate ?? defaults?.scheduledDate ?? today,
+              amountMl: item.waterMl ?? prev.preferences.quickAddPreferences?.defaultHydrationMl ?? 250,
+              loggedAt: nowIso,
+              note: item.title,
+              version: 1,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            newWater.push(wl);
+            muts.push(makeMutation(prev.deviceId, 'waterLogs', wl.id, 'upsert', wl, 0, nowIso));
+          } else if (item.entityType === 'expense' || item.entityType === 'income') {
+            const me: MoneyEntry = {
+              id: `mon-${crypto.randomUUID()}`,
+              title: item.title,
+              amount: item.amount ?? 0,
+              currency: item.currency ?? prev.moneySettings.currency,
+              kind: item.entityType === 'income' ? 'income' : 'variable',
+              category: item.categoryHint ?? 'General',
+              date: item.scheduledDate ?? defaults?.scheduledDate ?? today,
+              dueDate: null,
+              confirmed: true,
+              accountId: null,
+              toAccountId: null,
+              recurringMonthly: false,
+              projectId: item.projectId ?? defaults?.projectId ?? null,
+              tagIds: Array.from(new Set([...item.matchedTagIds, ...(defaults?.tagIds ?? [])])),
+              receiptDataUrl: null,
+              receiptName: null,
+              version: 1,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            newMoney.push(me);
+            muts.push(makeMutation(prev.deviceId, 'moneyEntries', me.id, 'upsert', me, 0, nowIso));
+          } else if (item.entityType === 'habit') {
+            const hb: Habit = {
+              id: `hab-${crypto.randomUUID()}`,
+              title: item.title,
+              frequency: 'daily',
+              targetPerWeek: 7,
+              habitType: 'boolean',
+              targetValue: 1,
+              unit: '',
+              restWeekdays: [],
+              tagIds: [...item.matchedTagIds, ...(defaults?.tagIds ?? [])],
+              color: '#2F6F5E',
+              archivedAt: null,
+              version: 1,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            newHabits.push(hb);
+            muts.push(makeMutation(prev.deviceId, 'habits', hb.id, 'upsert', hb, 0, nowIso));
+          } else {
+            const schedDate = item.scheduledDate !== null ? item.scheduledDate : (defaults?.scheduledDate ?? today);
+            const tk: Task = {
+              id: `task-${crypto.randomUUID()}`,
+              title: item.title,
+              scheduledDate: schedDate,
+              deadline: null,
+              planId: null,
+              startTime: item.startTime ?? null,
+              endTime: item.endTime ?? null,
+              estimatedMinutes: item.kind === 'note' ? 0 : item.estimatedMinutes ?? 30,
+              actualMinutes: 0,
+              priority: item.priority ?? defaults?.priority ?? 'medium',
+              isImportant: false,
+              isUrgent: item.priority === 'urgent',
+              isMainThree: false,
+              projectId: item.projectId ?? defaults?.projectId ?? null,
+              notes: '',
+              status: 'pending',
+              kind: item.kind,
+              bucket: schedDate ? 'active' : 'inbox',
+              isHardDeadline: false,
+              blockedByIds: [],
+              links: [],
+              attachments: [],
+              postponeCount: 0,
+              scheduleHistory: [],
+              calendarEventId: null,
+              seriesId: null,
+              occurrenceDate: null,
+              reminderTime: null,
+              reminders: item.reminderMinutesBefore !== null ? [`-${item.reminderMinutesBefore}m`] : undefined,
+              protected: false,
+              sortOrder: Date.now() + idx * 10,
+              tagIds: Array.from(new Set([...item.matchedTagIds, ...(defaults?.tagIds ?? [])])),
+              archivedAt: null,
+              version: 1,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            newTasks.push(tk);
+            muts.push(makeMutation(prev.deviceId, 'tasks', tk.id, 'upsert', tk, 0, nowIso));
+          }
+        });
+
+        return {
+          next: {
+            ...prev,
+            tasks: [...newTasks, ...prev.tasks],
+            moneyEntries: [...newMoney, ...prev.moneyEntries],
+            waterLogs: [...newWater, ...(prev.waterLogs ?? [])],
+            habits: [...prev.habits, ...newHabits],
+          },
+          mutations: muts,
+          toastText: isFa ? `${count} مورد ثبت شد` : `Captured ${count} item${count === 1 ? '' : 's'}`,
+          undoable: true,
+        };
+      });
+      return count;
     },
     [mutateStore, makeMutation]
   );
@@ -3282,6 +3598,51 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
               : `Imported ${total} health record${total === 1 ? '' : 's'}`,
           undoable: true,
         };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const logWater = useCallback(
+    (amountMl: number, date?: string, note = ''): WaterLog | null => {
+      const safeMl = Math.round(Number(amountMl));
+      if (!Number.isFinite(safeMl) || safeMl <= 0) return null;
+      const nowIso = new Date().toISOString();
+      const entry: WaterLog = {
+        id: `water-${crypto.randomUUID()}`,
+        date: date || todayIso(),
+        amountMl: Math.max(10, Math.min(10000, safeMl)),
+        loggedAt: nowIso,
+        note: note.trim(),
+        version: 1,
+        updatedAt: nowIso,
+        deletedAt: null,
+      };
+      mutateStore((prev) => ({
+        next: { ...prev, waterLogs: [entry, ...(prev.waterLogs ?? [])] },
+        mutations: [makeMutation(prev.deviceId, 'waterLogs', entry.id, 'upsert', entry, 0, nowIso)],
+        toastText:
+          prev.preferences.language === 'fa'
+            ? `${entry.amountMl} میلی‌لیتر آب ثبت شد`
+            : `Logged ${entry.amountMl} ml water`,
+        undoable: true,
+      }));
+      return entry;
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const deleteWaterLog = useCallback(
+    (id: string) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const waterLogs = (prev.waterLogs ?? []).map((w) => {
+          if (w.id !== id) return w;
+          const u = { ...w, deletedAt: nowIso, version: w.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'waterLogs', u.id, 'delete', u, w.version, nowIso));
+          return u;
+        });
+        return { next: { ...prev, waterLogs }, mutations: muts, undoable: true };
       });
     },
     [mutateStore, makeMutation]
@@ -4386,6 +4747,41 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  const updateQuickAddPreferences = useCallback(
+    (patch: Partial<QuickAddPreferences>) => {
+      mutateStore((prev, nowIso) => {
+        const cur = prev.preferences.quickAddPreferences ?? DEFAULT_QUICK_ADD_PREFERENCES;
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          quickAddPreferences: { ...cur, ...patch },
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const recordQuickAddShortcutUsage = useCallback(
+    (type: QuickAddEntityType) => {
+      mutateStore((prev, nowIso) => {
+        const cur = prev.preferences.quickAddPreferences ?? DEFAULT_QUICK_ADD_PREFERENCES;
+        const recent = [type, ...(cur.recentShortcutTypes ?? []).filter((t) => t !== type)].slice(0, 6);
+        const nextPrefs: UserPreferences = {
+          ...prev.preferences,
+          quickAddPreferences: { ...cur, recentShortcutTypes: recent },
+        };
+        return {
+          next: { ...prev, preferences: nextPrefs },
+          mutations: [makeMutation(prev.deviceId, 'preferences', 'singleton', 'upsert', nextPrefs, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
   const updateDashboardModules = useCallback(
     (modules: DashboardModuleConfig[]) => {
       mutateStore((prev, nowIso) => {
@@ -5425,6 +5821,9 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       setQuickAddOpen,
       quickAddDefaults,
       openQuickAddWithDefaults,
+      openQuickAddContextual,
+      quickAddSubpanel,
+      setQuickAddSubpanel,
       searchOpen,
       setSearchOpen,
       aiModalOpen,
@@ -5490,6 +5889,11 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       deleteSeasonGoal,
       incrementSeasonGoal,
       applyTemplateToDay,
+      createTemplate,
+      updateTemplate,
+      duplicateTemplate,
+      deleteTemplate,
+      captureBatchItems,
       createHabit,
       updateHabit,
       duplicateHabit,
@@ -5527,6 +5931,8 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       updateMenstrualCycle,
       deleteMenstrualCycle,
       importHealthData,
+      logWater,
+      deleteWaterLog,
       createReusableList,
       updateReusableList,
       deleteReusableList,
@@ -5556,6 +5962,8 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       importGoogleCalendarEvents,
       exportTasksToGoogleCalendar,
       updatePreferences,
+      updateQuickAddPreferences,
+      recordQuickAddShortcutUsage,
       saveCustomTheme,
       deleteCustomTheme,
       restoreDefaultAppearance,
@@ -5626,6 +6034,9 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       setQuickAddOpen,
       quickAddDefaults,
       openQuickAddWithDefaults,
+      openQuickAddContextual,
+      quickAddSubpanel,
+      setQuickAddSubpanel,
       searchOpen,
       aiModalOpen,
       setAiModalOpen,
@@ -5687,6 +6098,11 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       deleteSeasonGoal,
       incrementSeasonGoal,
       applyTemplateToDay,
+      createTemplate,
+      updateTemplate,
+      duplicateTemplate,
+      deleteTemplate,
+      captureBatchItems,
       createHabit,
       updateHabit,
       duplicateHabit,
@@ -5724,6 +6140,8 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       updateMenstrualCycle,
       deleteMenstrualCycle,
       importHealthData,
+      logWater,
+      deleteWaterLog,
       createReusableList,
       updateReusableList,
       deleteReusableList,
@@ -5753,6 +6171,8 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       importGoogleCalendarEvents,
       exportTasksToGoogleCalendar,
       updatePreferences,
+      updateQuickAddPreferences,
+      recordQuickAddShortcutUsage,
       saveCustomTheme,
       deleteCustomTheme,
       restoreDefaultAppearance,

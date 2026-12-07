@@ -98,6 +98,7 @@ export const TaskSchema = z.object({
   seriesId: z.string().nullable().default(null),
   occurrenceDate: z.string().nullable().default(null),
   reminderTime: z.string().nullable().default(null), // HH:MM
+  reminders: z.array(z.string()).optional(),
   protected: z.boolean().default(false),
   sortOrder: z.number().default(1000),
   tagIds: z.array(z.string()).default([]),
@@ -224,10 +225,13 @@ export type HabitLog = z.infer<typeof HabitLogSchema>;
 export const RecurrenceEndConditionSchema = z.enum(['never', 'until_date', 'after_weeks', 'after_count']);
 export type RecurrenceEndCondition = z.infer<typeof RecurrenceEndConditionSchema>;
 
+export const RecurrenceTypeSchema = z.enum(['daily', 'weekdays', 'weekly', 'monthly', 'yearly']);
+export type RecurrenceType = z.infer<typeof RecurrenceTypeSchema>;
+
 export const RecurrenceSeriesSchema = z.object({
   id: z.string(),
   title: z.string().min(1),
-  type: z.enum(['daily', 'weekdays', 'weekly', 'monthly', 'yearly']),
+  type: RecurrenceTypeSchema,
   interval: z.number().int().min(1).max(365).default(1),
   daysOfWeek: z.array(z.number().int().min(0).max(6)).default([]),
   dayOfMonth: z.number().int().min(1).max(31).optional(),
@@ -247,6 +251,7 @@ export const RecurrenceSeriesSchema = z.object({
   kind: z.enum(['task', 'appointment', 'note']).default('task'),
   tagIds: z.array(z.string()).default([]),
   reminderTime: z.string().nullable().default(null),
+  reminders: z.array(z.string()).optional(),
   version: z.number().int().default(1),
   updatedAt: z.string(),
   deletedAt: z.string().nullable().default(null),
@@ -268,20 +273,29 @@ export const RecurrenceExceptionSchema = z.object({
 });
 export type RecurrenceException = z.infer<typeof RecurrenceExceptionSchema>;
 
+export const TemplateCategorySchema = z.enum(['my', 'study', 'work', 'personal']);
+export type TemplateCategory = z.infer<typeof TemplateCategorySchema>;
+
+export const TemplateItemSchema = z.object({
+  title: z.string().min(1),
+  kind: z.enum(['task', 'appointment', 'note']).optional().default('task'),
+  estimatedMinutes: z.number().int().min(0).default(30),
+  priority: PrioritySchema.default('medium'),
+  isImportant: z.boolean().default(false),
+  isUrgent: z.boolean().default(false),
+  subtasks: z.array(z.string()).default([]),
+});
+export type TemplateItem = z.infer<typeof TemplateItemSchema>;
+
 export const TemplateSchema = z.object({
   id: z.string(),
   title: z.string().min(1),
   description: z.string().default(''),
-  items: z.array(
-    z.object({
-      title: z.string().min(1),
-      estimatedMinutes: z.number().int().min(0).default(30),
-      priority: PrioritySchema.default('medium'),
-      isImportant: z.boolean().default(false),
-      isUrgent: z.boolean().default(false),
-      subtasks: z.array(z.string()).default([]),
-    })
-  ),
+  category: TemplateCategorySchema.default('my'),
+  pinned: z.boolean().default(false),
+  defaultTime: z.string().nullable().default(null),
+  defaultProjectId: z.string().nullable().default(null),
+  items: z.array(TemplateItemSchema),
   version: z.number().int().default(1),
   updatedAt: z.string(),
   deletedAt: z.string().nullable().default(null),
@@ -492,6 +506,18 @@ export const MenstrualCycleLogSchema = z.object({
   deletedAt: z.string().nullable().default(null),
 });
 export type MenstrualCycleLog = z.infer<typeof MenstrualCycleLogSchema>;
+
+export const WaterLogSchema = z.object({
+  id: z.string(),
+  date: z.string(), // YYYY-MM-DD
+  amountMl: z.number().int().min(1).max(5000),
+  loggedAt: z.string(),
+  note: z.string().default(''),
+  version: z.number().int().default(1),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type WaterLog = z.infer<typeof WaterLogSchema>;
 
 // Finance & Multi-Currency Budget Overhaul
 export const CurrencyCodeSchema = z.enum([
@@ -704,6 +730,7 @@ export const HealthSettingsSchema = z.object({
   showCyclePredictions: z.boolean().default(true),
   hideCycleDetailsPrivacy: z.boolean().default(false),
   healthKitBridgeNoteSeen: z.boolean().default(false),
+  hydrationGoalMl: z.number().int().min(0).max(10000).nullable().optional(),
 });
 export type HealthSettings = z.infer<typeof HealthSettingsSchema>;
 
@@ -894,6 +921,69 @@ export const DEFAULT_DASHBOARD_MODULES: DashboardModuleConfig[] = [
   { id: 'money', visible: true, order: 8, collapsed: false },
 ];
 
+export const QuickAddCaptureTypeSchema = z.enum([
+  'task',
+  'appointment',
+  'note',
+  'expense',
+  'income',
+  'water',
+  'habit',
+  'focus',
+  'project',
+  'goal',
+  'class',
+  'medication',
+  'exercise',
+  'cycle',
+  'list',
+]);
+export type QuickAddCaptureType = z.infer<typeof QuickAddCaptureTypeSchema>;
+
+export const QuickAddPreferencesSchema = z.object({
+  defaultType: QuickAddCaptureTypeSchema.default('task'),
+  contextAwareDefaults: z.boolean().default(true),
+  defaultTaskDate: z.enum(['today', 'tomorrow', 'none']).default('today'),
+  defaultPriority: PrioritySchema.default('medium'),
+  defaultProjectId: z.string().nullable().default(null),
+  pinnedShortcuts: z
+    .array(QuickAddCaptureTypeSchema)
+    .default(['task', 'appointment', 'expense', 'water', 'note']),
+  recentShortcutTypes: z
+    .array(QuickAddCaptureTypeSchema)
+    .default(['task', 'appointment', 'expense', 'water']),
+  favoriteTemplateIds: z.array(z.string()).default([]),
+  nlpAutoDetect: z.boolean().default(true),
+  aiSmartCaptureEnabled: z.boolean().default(true),
+  continuousAddCarryOver: z
+    .object({
+      date: z.boolean().default(true),
+      project: z.boolean().default(true),
+      priority: z.boolean().default(false),
+      tags: z.boolean().default(false),
+    })
+    .default({ date: true, project: true, priority: false, tags: false }),
+  defaultHydrationMl: z.number().int().min(50).max(2000).default(250),
+  hapticsEnabled: z.boolean().default(true),
+});
+export type QuickAddPreferences = z.infer<typeof QuickAddPreferencesSchema>;
+
+export const DEFAULT_QUICK_ADD_PREFERENCES: QuickAddPreferences = {
+  defaultType: 'task',
+  contextAwareDefaults: true,
+  defaultTaskDate: 'today',
+  defaultPriority: 'medium',
+  defaultProjectId: null,
+  pinnedShortcuts: ['task', 'appointment', 'expense', 'water', 'note'],
+  recentShortcutTypes: ['task', 'appointment', 'expense', 'water'],
+  favoriteTemplateIds: [],
+  nlpAutoDetect: true,
+  aiSmartCaptureEnabled: true,
+  continuousAddCarryOver: { date: true, project: true, priority: false, tags: false },
+  defaultHydrationMl: 250,
+  hapticsEnabled: true,
+};
+
 export const UserPreferencesSchema = z.object({
   language: LanguageSchema.default('en'),
   primaryCalendar: CalendarSystemSchema.default('gregorian'),
@@ -960,6 +1050,7 @@ export const UserPreferencesSchema = z.object({
     showCyclePredictions: true,
     hideCycleDetailsPrivacy: false,
     healthKitBridgeNoteSeen: false,
+    hydrationGoalMl: null,
   }),
   assistantDataAccess: AssistantDataAccessSchema.default({
     tasks: true,
@@ -991,6 +1082,7 @@ export const UserPreferencesSchema = z.object({
     notes: [],
   }),
   assistantConversations: z.array(AssistantConversationSchema).default([]),
+  quickAddPreferences: QuickAddPreferencesSchema.default(DEFAULT_QUICK_ADD_PREFERENCES),
 });
 export type UserPreferences = z.infer<typeof UserPreferencesSchema>;
 
@@ -1081,6 +1173,7 @@ export const DaylineStoreSchema = z.object({
   medicationLogs: z.array(MedicationLogSchema).default([]),
   exerciseLogs: z.array(ExerciseLogSchema).default([]),
   menstrualCycles: z.array(MenstrualCycleLogSchema).default([]),
+  waterLogs: z.array(WaterLogSchema).default([]),
   reusableLists: z.array(ReusableListSchema).default([]),
   moneySettings: MoneySettingsSchema,
   moneyEntries: z.array(MoneyEntrySchema),

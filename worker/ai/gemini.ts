@@ -83,6 +83,32 @@ export const AIChatRequestSchema = z.object({
   actionMode: z.string().max(60).optional(),
 });
 
+export const AICaptureRequestSchema = z.object({
+  text: z.string().trim().min(1).max(2000),
+  language: z.enum(['en', 'fa']).default('en'),
+  todayIso: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  primaryCalendar: z.enum(['gregorian', 'solar_hijri']).optional(),
+  defaultCurrency: z.string().max(10).optional(),
+  projects: z
+    .array(
+      z.object({
+        id: z.string(),
+        title: z.string(),
+      })
+    )
+    .max(60)
+    .optional(),
+  tags: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+      })
+    )
+    .max(80)
+    .optional(),
+});
+
 export interface InlineImagePart {
   mimeType: string;
   data: string;
@@ -563,3 +589,200 @@ export function buildStructuredCardFromDraft(
     })),
   };
 }
+
+export const AI_CAPTURE_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    summary: {
+      type: Type.STRING,
+      description: 'Short 1-sentence summary of captured items in user language',
+    },
+    items: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          entityType: {
+            type: Type.STRING,
+            description: 'One of: task, appointment, note, expense, income, water, habit',
+          },
+          title: {
+            type: Type.STRING,
+            description: 'Clean concise title without metadata tokens',
+          },
+          scheduledDate: {
+            type: Type.STRING,
+            description: 'Optional YYYY-MM-DD date',
+          },
+          startTime: {
+            type: Type.STRING,
+            description: 'Optional HH:MM 24h start time',
+          },
+          endTime: {
+            type: Type.STRING,
+            description: 'Optional HH:MM 24h end time',
+          },
+          estimatedMinutes: {
+            type: Type.INTEGER,
+            description: 'Optional estimated minutes',
+          },
+          priority: {
+            type: Type.STRING,
+            description: 'One of: none, low, medium, high, urgent',
+          },
+          projectName: {
+            type: Type.STRING,
+            description: 'Optional matching project title',
+          },
+          tagNames: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Optional tags without leading #',
+          },
+          subtasks: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Optional subtask titles when breaking down an item',
+          },
+          amount: {
+            type: Type.NUMBER,
+            description: 'Numeric monetary amount only for expense or income',
+          },
+          currency: {
+            type: Type.STRING,
+            description: 'Currency code such as USD, EUR, GBP, TOMAN, IRR, AED, TRY, CAD',
+          },
+          category: {
+            type: Type.STRING,
+            description: 'Optional finance category label',
+          },
+          waterMl: {
+            type: Type.INTEGER,
+            description: 'Water volume in ml only for water items',
+          },
+          habitTitle: {
+            type: Type.STRING,
+            description: 'Optional habit title if entityType is habit',
+          },
+          reason: {
+            type: Type.STRING,
+            description: 'Brief explanation of why this structured item was extracted',
+          },
+        },
+        required: ['entityType', 'title'],
+      },
+    },
+  },
+  required: ['summary', 'items'],
+};
+
+export interface SanitizedCapturedItem {
+  id: string;
+  entityType: 'task' | 'appointment' | 'note' | 'expense' | 'income' | 'water' | 'habit';
+  title: string;
+  scheduledDate: string | null;
+  startTime: string | null;
+  endTime: string | null;
+  estimatedMinutes: number | null;
+  priority: 'none' | 'low' | 'medium' | 'high' | 'urgent';
+  projectId: string | null;
+  projectName: string | null;
+  tagNames: string[];
+  subtasks: string[];
+  amount: number | null;
+  currency: string;
+  category: string | null;
+  waterMl: number | null;
+  habitTitle: string | null;
+  reason: string;
+}
+
+const VALID_CAPTURE_TYPES = new Set(['task', 'appointment', 'note', 'expense', 'income', 'water', 'habit']);
+const VALID_PRIORITIES = new Set(['none', 'low', 'medium', 'high', 'urgent']);
+
+export function sanitizeCapturedItems(
+  rawItems: Array<Record<string, unknown>> | undefined,
+  defaultDateIso: string,
+  defaultCurrency = 'USD',
+  knownProjects: Array<{ id: string; title: string }> = []
+): SanitizedCapturedItem[] {
+  return (rawItems ?? [])
+    .filter((item) => typeof item.title === 'string' && item.title.trim().length > 0)
+    .slice(0, 12)
+    .map((item, idx) => {
+      const rawType = typeof item.entityType === 'string' ? item.entityType.trim().toLowerCase() : 'task';
+      const entityType = (VALID_CAPTURE_TYPES.has(rawType) ? rawType : 'task') as SanitizedCapturedItem['entityType'];
+
+      const rawPriority = typeof item.priority === 'string' ? item.priority.trim().toLowerCase() : 'none';
+      const priority = (VALID_PRIORITIES.has(rawPriority) ? rawPriority : 'none') as SanitizedCapturedItem['priority'];
+
+      const rawProject = typeof item.projectName === 'string' ? item.projectName.trim() : '';
+      let projectId: string | null = null;
+      let projectName: string | null = rawProject || null;
+      if (rawProject) {
+        const lowerProj = rawProject.toLowerCase();
+        const foundProj =
+          knownProjects.find((p) => p.title.trim().toLowerCase() === lowerProj) ??
+          knownProjects.find((p) => p.title.toLowerCase().includes(lowerProj));
+        if (foundProj) {
+          projectId = foundProj.id;
+          projectName = foundProj.title;
+        }
+      }
+
+      const tagNames = Array.isArray(item.tagNames)
+        ? item.tagNames
+            .map((t) => String(t ?? '').replace(/^#+/, '').trim())
+            .filter(Boolean)
+        : [];
+
+      const subtasks = Array.isArray(item.subtasks)
+        ? item.subtasks
+            .map((s) => String(s ?? '').trim())
+            .filter(Boolean)
+        : [];
+
+      const isMoney = entityType === 'expense' || entityType === 'income';
+      const numAmount = typeof item.amount === 'number' ? item.amount : Number(item.amount);
+      const amount = isMoney && Number.isFinite(numAmount) && numAmount > 0 ? Math.round(numAmount * 100) / 100 : null;
+
+      const rawCur = typeof item.currency === 'string' && item.currency.trim() ? item.currency.trim().toUpperCase() : defaultCurrency;
+
+      const numWater = typeof item.waterMl === 'number' ? item.waterMl : Number(item.waterMl);
+      const waterMl =
+        entityType === 'water' && Number.isFinite(numWater) && numWater > 0
+          ? Math.max(10, Math.min(10000, Math.round(numWater)))
+          : null;
+
+      const estNum = typeof item.estimatedMinutes === 'number' ? item.estimatedMinutes : Number(item.estimatedMinutes);
+      const estimatedMinutes =
+        Number.isFinite(estNum) && estNum > 0 ? Math.max(5, Math.min(480, Math.round(estNum))) : null;
+
+      return {
+        id: `cap-${Date.now()}-${idx}`,
+        entityType,
+        title: String(item.title).trim(),
+        scheduledDate:
+          typeof item.scheduledDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.scheduledDate)
+            ? item.scheduledDate
+            : entityType === 'task' || entityType === 'appointment'
+              ? defaultDateIso
+              : defaultDateIso,
+        startTime: typeof item.startTime === 'string' && /^\d{2}:\d{2}$/.test(item.startTime) ? item.startTime : null,
+        endTime: typeof item.endTime === 'string' && /^\d{2}:\d{2}$/.test(item.endTime) ? item.endTime : null,
+        estimatedMinutes,
+        priority,
+        projectId,
+        projectName,
+        tagNames,
+        subtasks,
+        amount,
+        currency: rawCur,
+        category: typeof item.category === 'string' && item.category.trim() ? item.category.trim() : null,
+        waterMl,
+        habitTitle: typeof item.habitTitle === 'string' && item.habitTitle.trim() ? item.habitTitle.trim() : null,
+        reason: typeof item.reason === 'string' ? item.reason.trim() : '',
+      };
+    });
+}
+
