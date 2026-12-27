@@ -60,6 +60,9 @@ export const PlanSchema = z.object({
   endDate: z.string(),
   deadline: z.string().nullable().default(null),
   calendarSystem: CalendarSystemSchema.default('gregorian'),
+  status: z.enum(['active', 'paused', 'archived', 'completed']).default('active'),
+  sortOrder: z.number().default(1000),
+  archivedAt: z.string().nullable().default(null),
   version: z.number().int().default(1),
   updatedAt: z.string(),
   deletedAt: z.string().nullable().default(null),
@@ -538,6 +541,8 @@ export const BudgetCategorySchema = z.object({
   name: z.string().min(1),
   color: z.string().default('#142D50'),
   monthlyLimit: z.number().min(0).default(0),
+  subcategories: z.array(z.string()).optional(),
+  rolloverBalance: z.number().optional(),
 });
 export type BudgetCategory = z.infer<typeof BudgetCategorySchema>;
 
@@ -548,6 +553,9 @@ export const FinancialAccountSchema = z.object({
   currency: CurrencyCodeSchema.default('USD'),
   initialBalance: z.number().default(0),
   color: z.string().default('#142D50'),
+  customTypeLabel: z.string().nullable().optional(),
+  reservedAmount: z.number().min(0).optional(),
+  archivedAt: z.string().nullable().optional(),
   version: z.number().int().default(1),
   updatedAt: z.string(),
   deletedAt: z.string().nullable().default(null),
@@ -579,12 +587,56 @@ export const SavingsGoalSchema = z.object({
   currency: CurrencyCodeSchema.default('USD'),
   deadline: z.string().nullable().default(null),
   accountId: z.string().nullable().default(null),
+  projectId: z.string().nullable().optional(),
   color: z.string().default('#2F6F5E'),
   version: z.number().int().default(1),
   updatedAt: z.string(),
   deletedAt: z.string().nullable().default(null),
 });
 export type SavingsGoal = z.infer<typeof SavingsGoalSchema>;
+
+export const MoneyOverviewWidgetIdSchema = z.enum([
+  'summary',
+  'quick_actions',
+  'budget',
+  'spending',
+  'recent_transactions',
+]);
+export type MoneyOverviewWidgetId = z.infer<typeof MoneyOverviewWidgetIdSchema>;
+
+export const MoneyOverviewWidgetConfigSchema = z.object({
+  id: MoneyOverviewWidgetIdSchema,
+  visible: z.boolean().default(true),
+  order: z.number().int().default(0),
+});
+export type MoneyOverviewWidgetConfig = z.infer<typeof MoneyOverviewWidgetConfigSchema>;
+
+export const MoneyWishlistItemSchema = z.object({
+  id: z.string(),
+  title: z.string().min(1),
+  estimatedCost: z.number().min(0),
+  currency: CurrencyCodeSchema.default('USD'),
+  category: z.string().default('Shopping'),
+  priority: z.enum(['low', 'medium', 'high']).default('medium'),
+  targetDate: z.string().nullable().default(null),
+  purchased: z.boolean().default(false),
+  notes: z.string().default(''),
+});
+export type MoneyWishlistItem = z.infer<typeof MoneyWishlistItemSchema>;
+
+export const MoneyDebtItemSchema = z.object({
+  id: z.string(),
+  person: z.string().min(1),
+  direction: z.enum(['owed_to_me', 'i_owe']).default('owed_to_me'),
+  amount: z.number().min(0),
+  paidAmount: z.number().min(0).default(0),
+  currency: CurrencyCodeSchema.default('USD'),
+  dueDate: z.string().nullable().default(null),
+  note: z.string().default(''),
+  settled: z.boolean().default(false),
+  isSharedExpense: z.boolean().default(false),
+});
+export type MoneyDebtItem = z.infer<typeof MoneyDebtItemSchema>;
 
 export const MoneySettingsSchema = z.object({
   currency: CurrencyCodeSchema.default('USD'),
@@ -604,22 +656,57 @@ export const MoneySettingsSchema = z.object({
   budgetStart: z.string().optional(),
   budgetEnd: z.string().optional(),
   categories: z.array(BudgetCategorySchema).default([]),
+  budgetMethod: z.enum(['simple', 'category', 'envelope']).optional(),
+  periodType: z.enum(['monthly', 'weekly', 'custom']).optional(),
+  rolloverEnabled: z.boolean().optional(),
+  rolloverBalance: z.number().optional(),
+  exchangeRateUpdatedAt: z.string().nullable().optional(),
+  exchangeRateSource: z.string().nullable().optional(),
+  overviewWidgets: z.array(MoneyOverviewWidgetConfigSchema).optional(),
+  privacy: z
+    .object({
+      enabled: z.boolean().default(false),
+      hideBalances: z.boolean().default(true),
+      hideAmounts: z.boolean().default(true),
+      hideChartValues: z.boolean().default(true),
+    })
+    .optional(),
+  notifications: z
+    .object({
+      budgetAlertsEnabled: z.boolean().default(true),
+      budgetAlertThresholdPct: z.number().min(50).max(100).default(80),
+      upcomingBillsEnabled: z.boolean().default(true),
+      reminderDaysBefore: z.number().int().min(0).max(14).default(3),
+    })
+    .optional(),
+  planningItems: z
+    .object({
+      wishlist: z.array(MoneyWishlistItemSchema).default([]),
+      debts: z.array(MoneyDebtItemSchema).default([]),
+      noSpendDates: z.array(z.string()).default([]),
+    })
+    .optional(),
 });
 export type MoneySettings = z.infer<typeof MoneySettingsSchema>;
 
 export const MoneyEntrySchema = z.object({
   id: z.string(),
-  kind: z.enum(['income', 'fixed', 'variable', 'transfer', 'scheduled']),
+  kind: z.enum(['income', 'fixed', 'variable', 'transfer', 'scheduled', 'adjustment']),
   title: z.string().min(1),
   amount: z.number().min(0),
   currency: CurrencyCodeSchema.optional(),
   category: z.string().default('General'),
+  subcategory: z.string().nullable().optional(),
   date: z.string(),
   dueDate: z.string().nullable().default(null),
   confirmed: z.boolean().default(true),
   accountId: z.string().nullable().default(null),
   toAccountId: z.string().nullable().default(null),
   projectId: z.string().nullable().default(null),
+  savingsGoalId: z.string().nullable().optional(),
+  refundOfId: z.string().nullable().optional(),
+  adjustmentDirection: z.enum(['credit', 'debit']).optional(),
+  note: z.string().optional(),
   tagIds: z.array(z.string()).default([]),
   receiptDataUrl: z.string().nullable().default(null),
   receiptName: z.string().nullable().default(null),
@@ -706,7 +793,7 @@ export const DEFAULT_PLANNER_MODULES: PlannerModuleConfig[] = [
 ];
 
 export const ViewPreferencesSchema = z.object({
-  masterPlannerMode: z.enum(['tree', 'period', 'overview']).default('tree'),
+  masterPlannerMode: z.enum(['tree', 'period', 'overview', 'structure', 'timeline', 'list']).default('tree'),
   masterPlannerPeriodLevel: z.enum(['yearly', 'monthly', 'weekly']).default('monthly'),
   expandedPlanIds: z.array(z.string()).default([]),
   focusedPlanId: z.string().nullable().default(null),

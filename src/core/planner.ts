@@ -574,15 +574,29 @@ export function computeBudgetSummary(
     (e) => e.kind !== 'scheduled' && e.confirmed !== false
   );
 
+  // Confirmed entries that explicitly refund another entry
+  const refundByTargetId = new Map<string, number>();
+  const refundByCategoryKey = new Map<string, number>();
+  let totalRefundMinor = 0;
+  for (const e of confirmedEntries) {
+    if (e.kind === 'income' && e.refundOfId) {
+      const m = convertEntryMinor(e);
+      totalRefundMinor += m;
+      refundByTargetId.set(e.refundOfId, (refundByTargetId.get(e.refundOfId) ?? 0) + m);
+      const catKey = (e.category?.trim() || 'General').toLowerCase();
+      refundByCategoryKey.set(catKey, (refundByCategoryKey.get(catKey) ?? 0) + m);
+    }
+  }
+
   const totalIncomeMinor = confirmedEntries
-    .filter((e) => e.kind === 'income')
+    .filter((e) => e.kind === 'income' && !e.refundOfId)
     .reduce((acc, e) => acc + convertEntryMinor(e), 0);
   const totalFixedMinor = confirmedEntries
     .filter((e) => e.kind === 'fixed')
-    .reduce((acc, e) => acc + convertEntryMinor(e), 0);
+    .reduce((acc, e) => acc + Math.max(0, convertEntryMinor(e) - (refundByTargetId.get(e.id) ?? 0)), 0);
   const totalVariableMinor = confirmedEntries
     .filter((e) => e.kind === 'variable')
-    .reduce((acc, e) => acc + convertEntryMinor(e), 0);
+    .reduce((acc, e) => acc + Math.max(0, convertEntryMinor(e) - (refundByTargetId.get(e.id) ?? 0)), 0);
   const totalTransferMinor = confirmedEntries
     .filter((e) => e.kind === 'transfer')
     .reduce((acc, e) => acc + convertEntryMinor(e), 0);
@@ -592,7 +606,7 @@ export function computeBudgetSummary(
   );
 
   const availableMinor = baseBudgetMinor + totalIncomeMinor;
-  const totalOutMinor = totalFixedMinor + totalVariableMinor;
+  const totalOutMinor = Math.max(0, totalFixedMinor + totalVariableMinor);
   const remainingMinor = availableMinor - totalOutMinor;
 
   const baseBudget = fromMinorUnits(baseBudgetMinor, reportingCurrency);
@@ -624,11 +638,13 @@ export function computeBudgetSummary(
 
   const byCat = new Map<string, { name: string; color: string; amountMinor: number }>();
   for (const entry of confirmedEntries) {
-    if (entry.kind === 'income' || entry.kind === 'transfer') continue;
+    if (entry.kind === 'income' || entry.kind === 'transfer' || entry.kind === 'adjustment') continue;
     const catName = entry.category?.trim() || 'General';
     const key = catName.toLowerCase();
     const prev = byCat.get(key);
-    const minor = convertEntryMinor(entry);
+    const grossMinor = convertEntryMinor(entry);
+    const refundedMinor = refundByTargetId.get(entry.id) ?? 0;
+    const minor = Math.max(0, grossMinor - refundedMinor);
     if (prev) {
       prev.amountMinor += minor;
     } else {
@@ -639,6 +655,8 @@ export function computeBudgetSummary(
       });
     }
   }
+  void totalRefundMinor;
+  void refundByCategoryKey;
 
   const categoryBreakdown: BudgetCategoryBreakdownItem[] = Array.from(byCat.entries())
     .filter(([, item]) => item.amountMinor > 0)
@@ -1396,6 +1414,15 @@ export function computeAccountBalances(
           balance += inAmt;
           inflow += inAmt;
         }
+      } else if (e.kind === 'adjustment') {
+        if (e.accountId === acc.id) {
+          const adjAmt = convertCurrencyAmount(e.amount, entryCur, acc.currency, exchangeRates);
+          if (e.adjustmentDirection === 'debit') {
+            balance -= adjAmt;
+          } else {
+            balance += adjAmt;
+          }
+        }
       } else if (e.accountId === acc.id) {
         const amt = convertCurrencyAmount(e.amount, entryCur, acc.currency, exchangeRates);
         if (e.kind === 'income') {
@@ -2065,7 +2092,14 @@ export function computeAnalyticsSummary(
   const reportingCurrency = store.moneySettings.reportingCurrency ?? store.moneySettings.currency;
   const rates = store.moneySettings.exchangeRates;
   const periodMoney = store.moneyEntries.filter(
-    (m) => !m.deletedAt && m.confirmed !== false && m.kind !== 'scheduled' && m.kind !== 'transfer' && m.date >= startIso && m.date <= endIso
+    (m) =>
+      !m.deletedAt &&
+      m.confirmed !== false &&
+      m.kind !== 'scheduled' &&
+      m.kind !== 'transfer' &&
+      m.kind !== 'adjustment' &&
+      m.date >= startIso &&
+      m.date <= endIso
   );
   let totalIncome = 0;
   let totalExpenses = 0;
@@ -2733,8 +2767,3 @@ export function detectTimeOverlapWarning(
 
   return overlaps;
 }
-
-
-
-
-

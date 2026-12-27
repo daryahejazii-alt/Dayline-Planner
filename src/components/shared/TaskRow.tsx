@@ -25,6 +25,7 @@ import type { Priority, Task } from '../../schema/dayline';
 import { useDayline } from '../../state/DaylineContext';
 import { addDaysIso, formatDateLabel, formatDigits, todayIso } from '../../core/calendar';
 import { computeSubtaskProgress, isTaskBlockedByDependencies, isTaskOverdue } from '../../core/planner';
+import { formatPlanBreadcrumbLabel, getPlanEffectiveStatus } from '../../core/masterPlanner';
 import { getTranslations } from '../../i18n/translations';
 import { PriorityFlag } from './PriorityFlag';
 import { SwipeableActionRow, type SwipeMoreAction } from './SwipeableActionRow';
@@ -152,6 +153,13 @@ export const TaskRow: React.FC<TaskRowProps> = ({
   }
   if (project) {
     metaParts.push({ text: project.title });
+  }
+  if (task.planId) {
+    const linkedPlan = store.plans.find((p) => p.id === task.planId && !p.deletedAt);
+    if (linkedPlan && getPlanEffectiveStatus(linkedPlan) !== 'archived') {
+      const crumb = formatPlanBreadcrumbLabel(linkedPlan.id, store.plans);
+      if (crumb) metaParts.push({ text: crumb, primary: true });
+    }
   }
   if (task.deadline) {
     metaParts.push({

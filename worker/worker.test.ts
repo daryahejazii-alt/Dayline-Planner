@@ -1020,6 +1020,114 @@ test('POST /api/ai/capture validates inputs, returns 503 when key missing, and s
   }
 });
 
+test('POST /api/ai/master-plan validates CSRF, key, schema, and clamps dates', async () => {
+  const { app, env, close } = createTestEnv();
+  try {
+    // 1. Missing CSRF header -> 403
+    const r403 = await app.fetch(
+      new Request('http://localhost/api/ai/master-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goalTitle: 'IELTS', startDate: '2026-03-01', endDate: '2026-06-30' }),
+      }),
+      env
+    );
+    assert.equal(r403.status, 403);
+
+    // 2. Missing GEMINI_API_KEY -> 503
+    const r503 = await reqJson(app, env, '/api/ai/master-plan', {
+      method: 'POST',
+      body: { goalTitle: 'IELTS', startDate: '2026-03-01', endDate: '2026-06-30' },
+    });
+    assert.equal(r503.status, 503);
+
+    const envWithKey = {
+      ...env,
+      GEMINI_API_KEY: 'fake-test-key',
+      AI_CLIENT_FACTORY: () => ({
+        models: {
+          generateContent: async (params: { model: string; config?: { thinkingConfig?: { thinkingLevel?: string } } }) => {
+            assert.equal(params.model, 'gemini-4-hydrogen');
+            assert.equal(params.config?.thinkingConfig?.thinkingLevel, 'LOW');
+            return {
+              text: JSON.stringify({
+                summary: 'Phased IELTS prep plan',
+                milestones: [
+                  {
+                    title: 'Baseline & Foundations',
+                    description: 'Assess current band and close core gaps',
+                    startDate: '2026-01-01', // outside goal start -> should clamp to 2026-03-01
+                    endDate: '2026-04-15',
+                    steps: [
+                      {
+                        title: 'Diagnostic mock exam',
+                        description: 'Full timed exam',
+                        startDate: '2026-02-20', // should clamp to milestone start 2026-03-01
+                        endDate: '2026-03-10',
+                        tasks: [
+                          {
+                            title: 'Complete timed reading test',
+                            scheduledDate: '2026-03-05',
+                            dueDate: '2026-03-12', // should clamp to step end 2026-03-10
+                            estimatedMinutes: 60,
+                            priority: 'high',
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              }),
+            };
+          },
+        },
+      }),
+    } as unknown as WorkerEnv;
+
+    // 3. Invalid payload -> 400
+    const r400 = await reqJson(app, envWithKey, '/api/ai/master-plan', {
+      method: 'POST',
+      body: { goalTitle: '', startDate: 'bad-date', endDate: '2026-06-30' },
+    });
+    assert.equal(r400.status, 400);
+
+    // 4. Valid mocked AI response -> 200 with clamped dates
+    const r200 = await reqJson(app, envWithKey, '/api/ai/master-plan', {
+      method: 'POST',
+      body: {
+        goalTitle: 'Reach IELTS Band 7.5',
+        goalDescription: 'Focus on speaking and writing tasks',
+        startDate: '2026-03-01',
+        endDate: '2026-06-30',
+        language: 'en',
+        primaryCalendar: 'gregorian',
+        scheduleAutomatically: true,
+      },
+    });
+    assert.equal(r200.status, 200);
+    const data = r200.data as {
+      summary: string;
+      milestones: Array<{
+        title: string;
+        startDate: string;
+        endDate: string;
+        steps: Array<{
+          startDate: string;
+          endDate: string;
+          tasks: Array<{ scheduledDate: string; dueDate: string; priority: string }>;
+        }>;
+      }>;
+    };
+    assert.equal(data.summary, 'Phased IELTS prep plan');
+    assert.equal(data.milestones[0].startDate, '2026-03-01');
+    assert.equal(data.milestones[0].steps[0].startDate, '2026-03-01');
+    assert.equal(data.milestones[0].steps[0].tasks[0].dueDate, '2026-03-10');
+    assert.equal(data.milestones[0].steps[0].tasks[0].priority, 'high');
+  } finally {
+    close();
+  }
+});
+
 
 
 

@@ -149,7 +149,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ embedded = false }
   };
 
   const activeHabits = store.habits.filter((h) => !h.deletedAt && !h.archivedAt);
-  const activePlans = store.plans.filter((p) => !p.deletedAt);
+  const activePlans = store.plans.filter((p) => !p.deletedAt && p.status !== 'archived' && !p.archivedAt);
   const activeProjects = store.projects.filter((p) => !p.deletedAt);
   const periodFocusSessions = store.focusSessions.filter(
     (f) => !f.deletedAt && f.startedAt.slice(0, 10) >= range.start && f.startedAt.slice(0, 10) <= range.end

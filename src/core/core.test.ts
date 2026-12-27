@@ -80,6 +80,17 @@ import {
   createInitialSeedStore,
   stripUntouchedSeedRecords,
 } from '../data/seed';
+import {
+  PRIVACY_MASK,
+  computeActivityAnalytics,
+  computeMoneyOverviewMetrics,
+  exportMoneyEntriesToCsv,
+  maskMoneyDisplay,
+  parseMoneyCsvImport,
+  resolveMoneyPeriodBounds,
+  simulateWhatIfPurchase,
+} from './moneyEngine';
+import { convertCurrencyAmount } from './planner';
 import type {
   ClassSchedule,
   FinancialAccount,
@@ -238,8 +249,8 @@ test('Planner progress excludes wont_do from successes and detects time conflict
   assert.equal(stats.isPartiallyCompleted, true);
 
   const plans: Plan[] = [
-    { id: 'plan-y1', level: 'yearly', parentId: null, title: '۱۴۰۵', description: '', goalIds: [], startDate: '2026-03-21', endDate: '2027-03-20', deadline: null, calendarSystem: 'solar_hijri', version: 1, updatedAt: '2026-03-21T00:00:00Z', deletedAt: null },
-    { id: 'plan-w1', level: 'weekly', parentId: 'plan-y1', title: 'هفته جاری', description: '', goalIds: [], startDate: '2026-11-21', endDate: '2026-11-27', deadline: null, calendarSystem: 'solar_hijri', version: 1, updatedAt: '2026-11-21T00:00:00Z', deletedAt: null },
+    { id: 'plan-y1', level: 'yearly', parentId: null, title: '۱۴۰۵', description: '', goalIds: [], startDate: '2026-03-21', endDate: '2027-03-20', deadline: null, calendarSystem: 'solar_hijri', status: 'active', sortOrder: 1000, archivedAt: null, version: 1, updatedAt: '2026-03-21T00:00:00Z', deletedAt: null },
+    { id: 'plan-w1', level: 'weekly', parentId: 'plan-y1', title: 'هفته جاری', description: '', goalIds: [], startDate: '2026-11-21', endDate: '2026-11-27', deadline: null, calendarSystem: 'solar_hijri', status: 'active', sortOrder: 1000, archivedAt: null, version: 1, updatedAt: '2026-11-21T00:00:00Z', deletedAt: null },
   ];
   const rollup = computePlanRollup(plans[0], plans, tasks, subtasks);
   assert.equal(rollup.doneCount, 1);
@@ -423,9 +434,9 @@ test('Multi-currency budget summary, integer minor-unit precision, and formattin
 
 test('Plan tree hierarchy, hourly timeline overlap lanes, and deadline Eisenhower urgency', () => {
   const plans: Plan[] = [
-    { id: 'py', level: 'yearly', parentId: null, title: '2026 Year', description: '', goalIds: [], startDate: '2026-01-01', endDate: '2026-12-31', deadline: null, calendarSystem: 'gregorian', version: 1, updatedAt: '2026-01-01T00:00:00Z', deletedAt: null },
-    { id: 'pm', level: 'monthly', parentId: 'py', title: 'November', description: '', goalIds: [], startDate: '2026-11-01', endDate: '2026-11-30', deadline: null, calendarSystem: 'gregorian', version: 1, updatedAt: '2026-11-01T00:00:00Z', deletedAt: null },
-    { id: 'pw', level: 'weekly', parentId: 'pm', title: 'Sprint 4', description: '', goalIds: [], startDate: '2026-11-23', endDate: '2026-11-29', deadline: null, calendarSystem: 'gregorian', version: 1, updatedAt: '2026-11-23T00:00:00Z', deletedAt: null },
+    { id: 'py', level: 'yearly', parentId: null, title: '2026 Year', description: '', goalIds: [], startDate: '2026-01-01', endDate: '2026-12-31', deadline: null, calendarSystem: 'gregorian', status: 'active', sortOrder: 1000, archivedAt: null, version: 1, updatedAt: '2026-01-01T00:00:00Z', deletedAt: null },
+    { id: 'pm', level: 'monthly', parentId: 'py', title: 'November', description: '', goalIds: [], startDate: '2026-11-01', endDate: '2026-11-30', deadline: null, calendarSystem: 'gregorian', status: 'active', sortOrder: 1000, archivedAt: null, version: 1, updatedAt: '2026-11-01T00:00:00Z', deletedAt: null },
+    { id: 'pw', level: 'weekly', parentId: 'pm', title: 'Sprint 4', description: '', goalIds: [], startDate: '2026-11-23', endDate: '2026-11-29', deadline: null, calendarSystem: 'gregorian', status: 'active', sortOrder: 1000, archivedAt: null, version: 1, updatedAt: '2026-11-23T00:00:00Z', deletedAt: null },
   ];
   const makeTask = (overrides: Partial<Task>): Task => ({
     id: 't-x',
@@ -1275,6 +1286,462 @@ test('Recurrence validation, human summary formatting, free slots, overlap check
   assert.ok(parsed.templates.length >= 1);
   assert.equal(parsed.preferences.quickAddPreferences?.defaultType, 'task');
 });
+
+test('Money 2.0 engine: period bounds, Safe Available to Spend, reserves, refunds, adjustments, What-if, CSV, IRR/Toman & privacy', () => {
+  const empty = createEmptyWorkspaceStore('dev-money');
+  const emptyPeriod = resolveMoneyPeriodBounds(
+    '2026-12-06',
+    empty.moneySettings,
+    'gregorian',
+    'monday',
+    'en',
+    'latin'
+  );
+  assert.equal(emptyPeriod.start, '2026-12-01');
+  assert.equal(emptyPeriod.end, '2026-12-31');
+
+  const emptyMetrics = computeMoneyOverviewMetrics(empty, emptyPeriod, '2026-12-06');
+  assert.equal(emptyMetrics.hasSetupData, false);
+  assert.equal(emptyMetrics.availableFormulaUsed, 'setup_needed');
+  assert.equal(emptyMetrics.availableToSpend, 0);
+
+  // Solar Hijri period bounds (Azar 1405 = 30 days)
+  const shPeriod = resolveMoneyPeriodBounds(
+    '2026-12-06',
+    empty.moneySettings,
+    'solar_hijri',
+    'saturday',
+    'fa',
+    'persian'
+  );
+  assert.equal(shPeriod.periodType, 'monthly');
+  assert.ok(shPeriod.start < shPeriod.end);
+
+  // Weekly & Custom periods
+  const weeklyPeriod = resolveMoneyPeriodBounds(
+    '2026-12-06',
+    { ...empty.moneySettings, periodType: 'weekly' },
+    'gregorian',
+    'monday',
+    'en',
+    'latin'
+  );
+  assert.equal(weeklyPeriod.start, '2026-11-30');
+  assert.equal(weeklyPeriod.end, '2026-12-06');
+
+  const customPeriod = resolveMoneyPeriodBounds(
+    '2026-12-06',
+    { ...empty.moneySettings, periodType: 'custom', budgetStart: '2026-12-05', budgetEnd: '2026-12-15' },
+    'gregorian',
+    'monday',
+    'en',
+    'latin'
+  );
+  assert.equal(customPeriod.start, '2026-12-05');
+  assert.equal(customPeriod.end, '2026-12-15');
+
+  // Reference scenario math:
+  // Liquid EUR account = 4860 (after income 2800 - expenses 1240 -> starting balance 3300)
+  // Overall budget = 2200, Expenses = 1240 -> 56%, Remaining = 960, 26 days left -> €36.92 / day
+  const nowIso = '2026-12-06T10:00:00Z';
+  const refSettings: MoneySettings = {
+    ...empty.moneySettings,
+    currency: 'EUR',
+    reportingCurrency: 'EUR',
+    monthlyBudget: 2200,
+    categories: [
+      { id: 'c1', name: 'Food', color: '#80B5EF', monthlyLimit: 600 },
+      { id: 'c2', name: 'Shopping', color: '#B9A5E8', monthlyLimit: 450 },
+      { id: 'c3', name: 'Education', color: '#A7C78B', monthlyLimit: 400 },
+      { id: 'c4', name: 'Transport', color: '#E8C46E', monthlyLimit: 250 },
+      { id: 'c5', name: 'Other', color: '#E5A18B', monthlyLimit: 500 },
+    ],
+  };
+
+  const refAccounts: FinancialAccount[] = [
+    {
+      id: 'acc-main',
+      name: 'Main Bank',
+      accountType: 'bank',
+      currency: 'EUR',
+      initialBalance: 3300,
+      color: '#80B5EF',
+      reservedAmount: 200, // Explicit virtual reserve
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+    {
+      id: 'acc-cash',
+      name: 'Wallet Cash',
+      accountType: 'cash',
+      currency: 'EUR',
+      initialBalance: 0,
+      color: '#A7C78B',
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+  ];
+
+  // Linked goal on acc-main with 150 (<= reservedAmount 200) -> max(200, 150) = 200 (no double count!)
+  const linkedGoals = [
+    {
+      id: 'goal-1',
+      title: 'Emergency Buffer',
+      targetAmount: 1000,
+      currentAmount: 150,
+      currency: 'EUR' as const,
+      deadline: null,
+      accountId: 'acc-main',
+      color: '#2F6F5E',
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+  ];
+
+  const refEntries: MoneyEntry[] = [
+    {
+      id: 'm-inc',
+      kind: 'income',
+      title: 'Salary',
+      amount: 2800,
+      currency: 'EUR',
+      category: 'Income',
+      date: '2026-12-05',
+      dueDate: null,
+      confirmed: true,
+      accountId: 'acc-main',
+      toAccountId: null,
+      projectId: null,
+      tagIds: [],
+      receiptDataUrl: null,
+      receiptName: null,
+      recurringMonthly: false,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+    {
+      id: 'm-food',
+      kind: 'variable',
+      title: 'Groceries',
+      amount: 420,
+      currency: 'EUR',
+      category: 'Food',
+      date: '2026-12-06',
+      dueDate: null,
+      confirmed: true,
+      accountId: 'acc-main',
+      toAccountId: null,
+      projectId: null,
+      tagIds: [],
+      receiptDataUrl: null,
+      receiptName: null,
+      recurringMonthly: false,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+    {
+      id: 'm-shop',
+      kind: 'variable',
+      title: 'Winter Jacket',
+      amount: 310,
+      currency: 'EUR',
+      category: 'Shopping',
+      date: '2026-12-05',
+      dueDate: null,
+      confirmed: true,
+      accountId: 'acc-main',
+      toAccountId: null,
+      projectId: null,
+      tagIds: [],
+      receiptDataUrl: null,
+      receiptName: null,
+      recurringMonthly: false,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+    {
+      id: 'm-edu',
+      kind: 'variable',
+      title: 'Italian course',
+      amount: 210,
+      currency: 'EUR',
+      category: 'Education',
+      date: '2026-12-01',
+      dueDate: null,
+      confirmed: true,
+      accountId: 'acc-main',
+      toAccountId: null,
+      projectId: null,
+      tagIds: [],
+      receiptDataUrl: null,
+      receiptName: null,
+      recurringMonthly: false,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+    {
+      id: 'm-tr',
+      kind: 'variable',
+      title: 'Metro pass',
+      amount: 180,
+      currency: 'EUR',
+      category: 'Transport',
+      date: '2026-12-02',
+      dueDate: null,
+      confirmed: true,
+      accountId: 'acc-main',
+      toAccountId: null,
+      projectId: null,
+      tagIds: [],
+      receiptDataUrl: null,
+      receiptName: null,
+      recurringMonthly: false,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+    {
+      id: 'm-oth',
+      kind: 'variable',
+      title: 'Supplies',
+      amount: 120,
+      currency: 'EUR',
+      category: 'Other',
+      date: '2026-12-03',
+      dueDate: null,
+      confirmed: true,
+      accountId: 'acc-main',
+      toAccountId: null,
+      projectId: null,
+      tagIds: [],
+      receiptDataUrl: null,
+      receiptName: null,
+      recurringMonthly: false,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+  ];
+
+  const refStore = {
+    ...empty,
+    moneySettings: refSettings,
+    financialAccounts: refAccounts,
+    savingsGoals: linkedGoals,
+    moneyEntries: refEntries,
+  };
+
+  const refMetrics = computeMoneyOverviewMetrics(refStore, emptyPeriod, '2026-12-06');
+  assert.equal(refMetrics.totalBalance, 4860);
+  assert.equal(refMetrics.periodIncome, 2800);
+  assert.equal(refMetrics.periodExpenses, 1240);
+  assert.equal(refMetrics.budgetUsedPct, 56);
+  assert.equal(refMetrics.reservedFunds, 200);
+  assert.equal(refMetrics.remainingDays, 26);
+  assert.equal(refMetrics.availableToSpend, 960);
+  assert.equal(refMetrics.dailyAllowance, 36.92);
+  assert.equal(refMetrics.allocationExceedsOverall, false);
+
+  // Category limits exceeding overall budget triggers warning flag
+  const overAllocMetrics = computeMoneyOverviewMetrics(
+    {
+      ...refStore,
+      moneySettings: {
+        ...refSettings,
+        monthlyBudget: 1500,
+      },
+    },
+    emptyPeriod,
+    '2026-12-06'
+  );
+  assert.equal(overAllocMetrics.allocationExceedsOverall, true);
+
+  // Deduplicated upcoming obligations + refund + transfer + balance adjustment
+  const complexEntries: MoneyEntry[] = [
+    ...refEntries,
+    {
+      id: 'm-refund',
+      kind: 'income',
+      title: 'Jacket partial refund',
+      amount: 60,
+      currency: 'EUR',
+      category: 'Shopping',
+      date: '2026-12-06',
+      dueDate: null,
+      confirmed: true,
+      accountId: 'acc-main',
+      toAccountId: null,
+      projectId: null,
+      refundOfId: 'm-shop',
+      tagIds: [],
+      receiptDataUrl: null,
+      receiptName: null,
+      recurringMonthly: false,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+    {
+      id: 'm-xfer',
+      kind: 'transfer',
+      title: 'ATM withdraw',
+      amount: 100,
+      currency: 'EUR',
+      category: 'Transfer',
+      date: '2026-12-06',
+      dueDate: null,
+      confirmed: true,
+      accountId: 'acc-main',
+      toAccountId: 'acc-cash',
+      projectId: null,
+      tagIds: [],
+      receiptDataUrl: null,
+      receiptName: null,
+      recurringMonthly: false,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+    {
+      id: 'm-adj',
+      kind: 'adjustment',
+      title: 'Audit correction',
+      amount: 40,
+      currency: 'EUR',
+      category: 'Adjustment',
+      date: '2026-12-06',
+      dueDate: null,
+      confirmed: true,
+      accountId: 'acc-cash',
+      toAccountId: null,
+      projectId: null,
+      adjustmentDirection: 'credit',
+      tagIds: [],
+      receiptDataUrl: null,
+      receiptName: null,
+      recurringMonthly: false,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+    {
+      id: 'm-sched-dup',
+      kind: 'scheduled',
+      title: 'Cloud Storage',
+      amount: 20,
+      currency: 'EUR',
+      category: 'Subscriptions',
+      date: '2026-12-20',
+      dueDate: '2026-12-20',
+      confirmed: false,
+      accountId: 'acc-main',
+      toAccountId: null,
+      projectId: null,
+      tagIds: [],
+      receiptDataUrl: null,
+      receiptName: null,
+      recurringMonthly: false,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+  ];
+  const complexSubs = [
+    {
+      id: 'sub-dup',
+      title: 'Cloud Storage',
+      amount: 20,
+      currency: 'EUR' as const,
+      billingCycle: 'monthly' as const,
+      nextBillingDate: '2026-12-20',
+      category: 'Subscriptions',
+      accountId: 'acc-main',
+      autoConfirm: false,
+      active: true,
+      version: 1,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+  ];
+
+  const complexBalances = computeAccountBalances(refAccounts, complexEntries, 'EUR', refSettings.exchangeRates);
+  const cashBal = complexBalances.find((b) => b.account.id === 'acc-cash')!;
+  assert.equal(cashBal.balance, 140); // 100 transfer in + 40 adjustment credit
+
+  const complexMetrics = computeMoneyOverviewMetrics(
+    { ...refStore, moneyEntries: complexEntries, subscriptions: complexSubs },
+    emptyPeriod,
+    '2026-12-06'
+  );
+  // Refund reduced expenses by 60 (1240 -> 1180) and did not inflate income (stays 2800)
+  assert.equal(complexMetrics.periodIncome, 2800);
+  assert.equal(complexMetrics.periodExpenses, 1180);
+  // Scheduled entry & identical subscription on same date deduplicated -> 20 (not 40)
+  assert.equal(complexMetrics.unpaidObligations, 20);
+  assert.equal(complexMetrics.upcomingObligations.length, 1);
+
+  const budgetSum = computeBudgetSummary(refSettings, complexEntries, '2026-12-06');
+  assert.equal(budgetSum.totalOut, 1180);
+
+  // What-if simulator is non-mutating and detects category & available overspend
+  const whatIf = simulateWhatIfPurchase(
+    { amount: 300, currency: 'EUR', category: 'Shopping' },
+    refMetrics,
+    refSettings
+  );
+  assert.equal(whatIf.beforeAvailable, 960);
+  assert.equal(whatIf.afterAvailable, 660);
+  assert.equal(whatIf.categoryBeforeSpent, 310);
+  assert.equal(whatIf.categoryAfterSpent, 610);
+  assert.equal(whatIf.willExceedCategoryLimit, true);
+  assert.equal(refMetrics.availableToSpend, 960); // Unchanged!
+
+  // Activity analytics
+  const actStats = computeActivityAnalytics(refEntries, refEntries, refSettings, emptyPeriod);
+  assert.equal(actStats.currentIncome, 2800);
+  assert.equal(actStats.currentExpenses, 1240);
+  assert.equal(actStats.currentNet, 1560);
+
+  // CSV Import & Export with duplicate detection
+  const csvSample = [
+    'date,title,amount,kind,category,currency',
+    '2026-12-06,"Groceries",420,variable,Food,EUR',
+    '2026-12-06,"Bookstore, Inc.",35,variable,Education,EUR',
+    'bad-date,Broken row,10,variable,Other,EUR',
+  ].join('\n');
+  const csvParsed = parseMoneyCsvImport(csvSample, refEntries, 'EUR');
+  assert.equal(csvParsed.duplicateCount, 1);
+  assert.equal(csvParsed.validRows.length, 1);
+  assert.equal(csvParsed.validRows[0].title, 'Bookstore, Inc.');
+  assert.equal(csvParsed.errorCount, 1);
+
+  const exportedCsv = exportMoneyEntriesToCsv(refEntries, refAccounts, 'EUR');
+  assert.ok(exportedCsv.includes('"Groceries"'));
+  assert.ok(exportedCsv.includes('"Main Bank"'));
+
+  // IRR vs TOMAN / IRT separation (1 TOMAN = 10 IRR, never equated)
+  const irrFromToman = convertCurrencyAmount(1000, 'TOMAN', 'IRR', refSettings.exchangeRates);
+  const irrFromIrt = convertCurrencyAmount(1000, 'IRT', 'IRR', refSettings.exchangeRates);
+  assert.equal(irrFromToman, 10000);
+  assert.equal(irrFromIrt, 10000);
+
+  // Privacy masking respects scopes
+  const maskedSettings: MoneySettings = {
+    ...refSettings,
+    privacy: { enabled: true, hideBalances: true, hideAmounts: false, hideChartValues: true },
+  };
+  assert.equal(maskMoneyDisplay('€4,860', maskedSettings, 'balance'), PRIVACY_MASK);
+  assert.equal(maskMoneyDisplay('-€65', maskedSettings, 'amount'), '-€65');
+  assert.equal(maskMoneyDisplay('€420', maskedSettings, 'chart'), PRIVACY_MASK);
+});
+
 
 
 

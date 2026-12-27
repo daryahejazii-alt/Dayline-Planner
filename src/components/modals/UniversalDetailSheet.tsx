@@ -1240,7 +1240,7 @@ export const UniversalDetailSheet: React.FC = () => {
       <>
         <div className="space-y-4">
           <div className="space-y-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select
                 value={plan.level}
                 onChange={(e) => updatePlan(plan.id, { level: e.target.value as PlanLevel })}
@@ -1249,6 +1249,23 @@ export const UniversalDetailSheet: React.FC = () => {
                 <option value="yearly">{isFa ? 'سالانه' : 'Yearly'}</option>
                 <option value="monthly">{isFa ? 'ماهانه' : 'Monthly'}</option>
                 <option value="weekly">{isFa ? 'هفتگی' : 'Weekly'}</option>
+              </select>
+              <select
+                aria-label={isFa ? 'وضعیت برنامه' : 'Plan status'}
+                value={plan.archivedAt ? 'archived' : plan.status}
+                onChange={(e) => {
+                  const st = e.target.value as 'active' | 'paused' | 'completed' | 'archived';
+                  updatePlan(plan.id, {
+                    status: st,
+                    archivedAt: st === 'archived' ? new Date().toISOString() : null,
+                  });
+                }}
+                className="rounded-lg border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-1.5 text-xs font-medium text-[var(--dl-ink)]"
+              >
+                <option value="active">{isFa ? 'فعال' : 'Active'}</option>
+                <option value="paused">{isFa ? 'متوقف' : 'Paused'}</option>
+                <option value="completed">{isFa ? 'تکمیل‌شده' : 'Completed'}</option>
+                <option value="archived">{isFa ? 'آرشیو' : 'Archived'}</option>
               </select>
               {parentPlan && (
                 <button
@@ -1755,6 +1772,9 @@ export const UniversalDetailSheet: React.FC = () => {
 
       case 'money': {
         const entry = entityData as MoneyEntry;
+        const expenseCandidates = store.moneyEntries.filter(
+          (m) => !m.deletedAt && m.id !== entry.id && (m.kind === 'fixed' || m.kind === 'variable')
+        );
         return (
           <>
             <div className="space-y-4">
@@ -1777,6 +1797,7 @@ export const UniversalDetailSheet: React.FC = () => {
                     <option value="income">{isFa ? 'درآمد' : 'Income'}</option>
                     <option value="transfer">{isFa ? 'انتقال' : 'Transfer'}</option>
                     <option value="scheduled">{isFa ? 'زمان‌بندی‌شده' : 'Scheduled'}</option>
+                    <option value="adjustment">{isFa ? 'تعدیل موجودی' : 'Balance Adjustment'}</option>
                   </select>
                 </div>
                 <div>
@@ -1814,6 +1835,33 @@ export const UniversalDetailSheet: React.FC = () => {
                   />
                 </div>
               </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] text-[var(--dl-ink-muted)] mb-1">{isFa ? 'زیردسته' : 'Subcategory'}</label>
+                  <input
+                    type="text"
+                    value={entry.subcategory ?? ''}
+                    onChange={(e) => updateMoneyEntry(entry.id, { subcategory: e.target.value || null })}
+                    placeholder={isFa ? 'اختیاری' : 'Optional'}
+                    className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-2 text-xs"
+                  />
+                </div>
+                {entry.kind === 'income' && (
+                  <div>
+                    <label className="block text-[11px] text-[var(--dl-ink-muted)] mb-1">{isFa ? 'بازگشت هزینه برای' : 'Refund for expense'}</label>
+                    <select
+                      value={entry.refundOfId ?? ''}
+                      onChange={(e) => updateMoneyEntry(entry.id, { refundOfId: e.target.value || null })}
+                      className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-2 text-xs"
+                    >
+                      <option value="">{isFa ? 'درآمد عادی' : 'Regular income'}</option>
+                      {expenseCandidates.slice(0, 30).map((ex) => (
+                        <option key={ex.id} value={ex.id}>{ex.title}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
               <DualDatePicker
                 id="money-date"
                 label={isFa ? 'تاریخ' : 'Date'}
@@ -1831,17 +1879,37 @@ export const UniversalDetailSheet: React.FC = () => {
                     <option key={a.id} value={a.id}>{a.name}</option>
                   ))}
                 </select>
-                <select
-                  value={entry.projectId ?? ''}
-                  onChange={(e) => updateMoneyEntry(entry.id, { projectId: e.target.value || null })}
-                  className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-2 text-xs"
-                >
-                  <option value="">{isFa ? 'بدون پروژه' : 'No project'}</option>
-                  {activeProjects.map((p) => (
-                    <option key={p.id} value={p.id}>{p.title}</option>
-                  ))}
-                </select>
+                {entry.kind === 'transfer' ? (
+                  <select
+                    value={entry.toAccountId ?? ''}
+                    onChange={(e) => updateMoneyEntry(entry.id, { toAccountId: e.target.value || null })}
+                    className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-2 text-xs"
+                  >
+                    <option value="">{isFa ? 'حساب مقصد' : 'Destination account'}</option>
+                    {store.financialAccounts.filter((a) => !a.deletedAt).map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <select
+                    value={entry.projectId ?? ''}
+                    onChange={(e) => updateMoneyEntry(entry.id, { projectId: e.target.value || null })}
+                    className="rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-2 text-xs"
+                  >
+                    <option value="">{isFa ? 'بدون پروژه' : 'No project'}</option>
+                    {activeProjects.map((p) => (
+                      <option key={p.id} value={p.id}>{p.title}</option>
+                    ))}
+                  </select>
+                )}
               </div>
+              <textarea
+                rows={2}
+                value={entry.note ?? ''}
+                onChange={(e) => updateMoneyEntry(entry.id, { note: e.target.value })}
+                placeholder={isFa ? 'یادداشت تراکنش...' : 'Transaction note...'}
+                className="w-full rounded-xl border border-[var(--dl-border)] bg-[var(--dl-surface-subtle)] px-2.5 py-2 text-xs"
+              />
               <div className="flex flex-wrap gap-3">
                 <label className="flex items-center gap-2 text-xs cursor-pointer">
                   <input

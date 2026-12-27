@@ -45,6 +45,7 @@ import {
   selectUpNextActivity,
   sortTasksByMode,
 } from '../../core/planner';
+import { maskMoneyDisplay } from '../../core/moneyEngine';
 import { parseQuickCapture } from '../../core/nlp';
 import { analyzeAndProposeSchedule, type ScheduleProposalItem } from '../../core/scheduler';
 import {
@@ -604,7 +605,11 @@ export const TodayView: React.FC = () => {
       title: t.moneyCardTitle,
       subtitle:
         todaySpendAmount > 0
-          ? formatCurrencyAmount(todaySpendAmount, reportingCurrency, digits, lang)
+          ? maskMoneyDisplay(
+              formatCurrencyAmount(todaySpendAmount, reportingCurrency, digits, lang),
+              store.moneySettings,
+              'amount'
+            )
           : t.dailySpendingLabel,
       onClick: () => openPlannerSection('finance'),
     },

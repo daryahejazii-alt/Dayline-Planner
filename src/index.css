@@ -40,6 +40,8 @@
     --dl-health: #C88D98;
     --dl-personal: #A79BCB;
     --dl-warning: #B77C13;
+    --dl-illus-ink: #193B60;
+    --dl-illus-paper: #FFFFFF;
   }
 
   html.dark {
@@ -80,6 +82,8 @@
     --dl-health: #D49CA7;
     --dl-personal: #B6ACE0;
     --dl-warning: #E2B53E;
+    --dl-illus-ink: #DCE6F5;
+    --dl-illus-paper: #383A40;
   }
 
   html {

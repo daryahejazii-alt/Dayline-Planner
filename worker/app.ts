@@ -2,8 +2,10 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
   AICaptureRequestSchema,
+  AIMasterPlanRequestSchema,
   AI_CAPTURE_RESPONSE_SCHEMA,
   AI_CHAT_RESPONSE_SCHEMA,
+  AI_MASTER_PLAN_RESPONSE_SCHEMA,
   AI_PLAN_RESPONSE_SCHEMA,
   AIPlanRequestSchema,
   AITranscribeRequestSchema,
@@ -19,6 +21,7 @@ import {
   normalizeChatRequest,
   sanitizeCapturedItems,
   sanitizeDraftItems,
+  sanitizeMasterPlanProposal,
 } from './ai/gemini';
 import { DaylineStoreSchema, OutboxMutationSchema } from '../src/schema/dayline';
 import { computeSha256Checksum } from '../src/core/syncEngine';
@@ -1476,6 +1479,105 @@ All suggestions are drafts only and require explicit user approval.
           (isFa ? `${sanitized.length} مورد استخراج شد.` : `Extracted ${sanitized.length} item(s).`),
         items: sanitized,
       });
+    } catch (err) {
+      const mapped = mapGeminiError(err, isFa);
+      return c.json({ error: mapped.error }, mapped.status as 400 | 403 | 404 | 429 | 502);
+    }
+  });
+
+  app.post('/api/ai/master-plan', async (c) => {
+    const actorOrResp = resolveAiActor(c);
+    if (actorOrResp instanceof Response) return actorOrResp;
+
+    const rl = await checkRateLimit(c.get('db'), c.env.CONFIG_KV, `ai-master-plan:${actorOrResp.rateKey}`, 20, 60);
+    if (!rl.allowed) {
+      return c.json({ error: 'Rate limit exceeded for AI Master Plan.' }, 429);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = AIMasterPlanRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid master plan request payload.' }, 400);
+    }
+
+    const {
+      goalTitle,
+      goalDescription,
+      startDate,
+      endDate,
+      focusMilestoneTitle,
+      existingMilestones,
+      busyDatesSummary,
+      language,
+      primaryCalendar,
+      scheduleAutomatically,
+    } = parsed.data;
+    const safeEndDate = endDate >= startDate ? endDate : startDate;
+    const isFa = language === 'fa' || /[\u0600-\u06FF]/.test(goalTitle);
+
+    const apiKey = c.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      return c.json(
+        {
+          error: isFa
+            ? 'کلید سرویس هوش مصنوعی (GEMINI_API_KEY) در Settings > Secrets تنظیم نشده است.'
+            : 'GEMINI_API_KEY is not configured. Please add it in Settings > Secrets.',
+        },
+        503
+      );
+    }
+
+    const gatewayUrl =
+      c.env.AI_GATEWAY_BASE_URL && isSafeHttpUrl(c.env.AI_GATEWAY_BASE_URL)
+        ? c.env.AI_GATEWAY_BASE_URL
+        : undefined;
+
+    try {
+      const ai = (c.env.AI_CLIENT_FACTORY ?? createGeminiClient)(apiKey, gatewayUrl);
+      const existingCtx = (existingMilestones ?? [])
+        .map((m) => `- ${m.title} (${m.startDate} to ${m.endDate})`)
+        .join('\n');
+
+      const prompt = [
+        isFa
+          ? 'تو یک معمار برنامه‌ریزی استراتژیک هستی. هدف زیر را به نقاط عطف (Milestones) معنادار، گام‌های هفتگی (Steps) و کارهای دارای تاریخ (Tasks) تبدیل کن. مراحل را متناسب با ماهیت واقعی هدف و مدت زمان آن وزن‌دهی کن (نه تقسیم‌بندی مساوی و تکراری).'
+          : 'You are a calm, practical strategic planning architect. Break the user goal into meaningful sequential milestones, weekly steps, and concrete dated tasks. Weight durations realistically by phase complexity rather than arbitrary equal splits.',
+        `Output language: ${isFa ? 'Persian (Farsi)' : 'English'}`,
+        `Primary calendar context: ${primaryCalendar ?? (isFa ? 'solar_hijri' : 'gregorian')}`,
+        `Goal title: ${goalTitle}`,
+        goalDescription ? `Goal description: ${goalDescription}` : '',
+        focusMilestoneTitle ? `Focus milestone to break down further: ${focusMilestoneTitle}` : '',
+        `Timeframe: ${startDate} to ${safeEndDate} (all dates MUST stay inside this exact YYYY-MM-DD range)`,
+        `Schedule automatically across dates: ${scheduleAutomatically === false ? 'minimal dates' : 'yes, stagger tasks sensibly without stacking everything on the same day'}`,
+        existingCtx ? `Existing milestones (avoid duplicating unless extending):\n${existingCtx}` : '',
+        busyDatesSummary ? `Existing schedule constraints / busy days:\n${busyDatesSummary}` : '',
+        isFa
+          ? '۳ تا ۵ نقطه عطف باکیفیت بساز؛ هر نقطه عطف ۲ تا ۳ گام هفتگی و هر گام ۲ تا ۳ کار مشخص داشته باشد.'
+          : 'Propose 3 to 5 crisp, realistic milestones; each with 2 to 3 actionable weekly steps, and each step with 2 to 3 dated tasks.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: AI_MASTER_PLAN_RESPONSE_SCHEMA,
+          },
+        })
+      );
+
+      const rawText = (response.text ?? '').trim();
+      const parsedOut = JSON.parse(rawText || '{}') as {
+        summary?: unknown;
+        milestones?: Array<Record<string, unknown>>;
+      };
+
+      const sanitized = sanitizeMasterPlanProposal(parsedOut, startDate, safeEndDate, isFa);
+      return c.json(sanitized);
     } catch (err) {
       const mapped = mapGeminiError(err, isFa);
       return c.json({ error: mapped.error }, mapped.status as 400 | 403 | 404 | 429 | 502);

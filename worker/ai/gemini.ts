@@ -786,3 +786,201 @@ export function sanitizeCapturedItems(
     });
 }
 
+// ---------- Master Planner AI Breakdown Schema & Sanitizer ----------
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export const AIMasterPlanRequestSchema = z.object({
+  goalTitle: z.string().trim().min(1).max(240),
+  goalDescription: z.string().max(4000).optional(),
+  startDate: z.string().regex(ISO_DATE_RE),
+  endDate: z.string().regex(ISO_DATE_RE),
+  focusMilestoneTitle: z.string().max(240).optional(),
+  existingMilestones: z
+    .array(
+      z.object({
+        title: z.string().max(240),
+        startDate: z.string().regex(ISO_DATE_RE),
+        endDate: z.string().regex(ISO_DATE_RE),
+      })
+    )
+    .max(40)
+    .optional(),
+  busyDatesSummary: z.string().max(1500).optional(),
+  language: z.enum(['en', 'fa']).optional(),
+  primaryCalendar: z.enum(['solar_hijri', 'gregorian']).optional(),
+  scheduleAutomatically: z.boolean().optional(),
+});
+
+export const AI_MASTER_PLAN_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    summary: {
+      type: Type.STRING,
+      description: 'Brief 1-2 sentence overview explaining why these milestones and phases are sequenced this way.',
+    },
+    milestones: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          description: { type: Type.STRING },
+          startDate: { type: Type.STRING, description: 'YYYY-MM-DD inside the goal timeframe' },
+          endDate: { type: Type.STRING, description: 'YYYY-MM-DD inside the goal timeframe' },
+          steps: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                description: { type: Type.STRING },
+                startDate: { type: Type.STRING, description: 'YYYY-MM-DD inside parent milestone' },
+                endDate: { type: Type.STRING, description: 'YYYY-MM-DD inside parent milestone' },
+                tasks: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      scheduledDate: { type: Type.STRING, description: 'YYYY-MM-DD execution date' },
+                      dueDate: { type: Type.STRING, description: 'YYYY-MM-DD target date' },
+                      estimatedMinutes: { type: Type.INTEGER },
+                      priority: { type: Type.STRING, description: 'low, medium, high, or urgent' },
+                    },
+                    required: ['title'],
+                  },
+                },
+              },
+              required: ['title', 'startDate', 'endDate'],
+            },
+          },
+        },
+        required: ['title', 'startDate', 'endDate'],
+      },
+    },
+  },
+  required: ['summary', 'milestones'],
+};
+
+export interface SanitizedMasterPlanTask {
+  title: string;
+  scheduledDate: string | null;
+  dueDate: string | null;
+  estimatedMinutes: number;
+  priority: 'none' | 'low' | 'medium' | 'high' | 'urgent';
+}
+
+export interface SanitizedMasterPlanStep {
+  title: string;
+  description: string;
+  startDate: string;
+  endDate: string;
+  tasks: SanitizedMasterPlanTask[];
+}
+
+export interface SanitizedMasterPlanMilestone {
+  title: string;
+  description: string;
+  startDate: string;
+  endDate: string;
+  steps: SanitizedMasterPlanStep[];
+}
+
+export interface SanitizedMasterPlanProposal {
+  summary: string;
+  milestones: SanitizedMasterPlanMilestone[];
+}
+
+function clampIsoDateString(dateStr: unknown, minIso: string, maxIso: string, fallbackIso: string): string {
+  const safeMax = maxIso >= minIso ? maxIso : minIso;
+  const candidate = typeof dateStr === 'string' && ISO_DATE_RE.test(dateStr.trim()) ? dateStr.trim() : fallbackIso;
+  if (candidate < minIso) return minIso;
+  if (candidate > safeMax) return safeMax;
+  return candidate;
+}
+
+export function sanitizeMasterPlanProposal(
+  raw: {
+    summary?: unknown;
+    milestones?: Array<Record<string, unknown>>;
+  },
+  goalStart: string,
+  goalEnd: string,
+  isFa: boolean
+): SanitizedMasterPlanProposal {
+  const safeGoalEnd = goalEnd >= goalStart ? goalEnd : goalStart;
+  const rawMilestones = Array.isArray(raw.milestones) ? raw.milestones : [];
+
+  const milestones: SanitizedMasterPlanMilestone[] = rawMilestones
+    .filter((m) => typeof m?.title === 'string' && m.title.trim().length > 0)
+    .slice(0, 12)
+    .map((m) => {
+      const mStart = clampIsoDateString(m.startDate, goalStart, safeGoalEnd, goalStart);
+      const mEnd = clampIsoDateString(m.endDate, mStart, safeGoalEnd, safeGoalEnd);
+
+      const rawSteps = Array.isArray(m.steps) ? (m.steps as Array<Record<string, unknown>>) : [];
+      const steps: SanitizedMasterPlanStep[] = rawSteps
+        .filter((s) => typeof s?.title === 'string' && s.title.trim().length > 0)
+        .slice(0, 12)
+        .map((s) => {
+          const sStart = clampIsoDateString(s.startDate, mStart, mEnd, mStart);
+          const sEnd = clampIsoDateString(s.endDate, sStart, mEnd, mEnd);
+
+          const rawTasks = Array.isArray(s.tasks) ? (s.tasks as Array<Record<string, unknown>>) : [];
+          const tasks: SanitizedMasterPlanTask[] = rawTasks
+            .filter((t) => typeof t?.title === 'string' && t.title.trim().length > 0)
+            .slice(0, 10)
+            .map((t) => {
+              const rawPrio = typeof t.priority === 'string' ? t.priority.trim().toLowerCase() : 'medium';
+              const priority = (VALID_PRIORITIES.has(rawPrio) ? rawPrio : 'medium') as SanitizedMasterPlanTask['priority'];
+              const estNum = typeof t.estimatedMinutes === 'number' ? t.estimatedMinutes : Number(t.estimatedMinutes);
+              const estimatedMinutes =
+                Number.isFinite(estNum) && estNum > 0 ? Math.max(10, Math.min(480, Math.round(estNum))) : 45;
+              const scheduledDate =
+                typeof t.scheduledDate === 'string' && ISO_DATE_RE.test(t.scheduledDate.trim())
+                  ? clampIsoDateString(t.scheduledDate, sStart, sEnd, sStart)
+                  : sStart;
+              const dueDate =
+                typeof t.dueDate === 'string' && ISO_DATE_RE.test(t.dueDate.trim())
+                  ? clampIsoDateString(t.dueDate, scheduledDate, sEnd, sEnd)
+                  : sEnd;
+
+              return {
+                title: String(t.title).trim().slice(0, 220),
+                scheduledDate,
+                dueDate,
+                estimatedMinutes,
+                priority,
+              };
+            });
+
+          return {
+            title: String(s.title).trim().slice(0, 220),
+            description: typeof s.description === 'string' ? s.description.trim().slice(0, 600) : '',
+            startDate: sStart,
+            endDate: sEnd,
+            tasks,
+          };
+        });
+
+      return {
+        title: String(m.title).trim().slice(0, 220),
+        description: typeof m.description === 'string' ? m.description.trim().slice(0, 800) : '',
+        startDate: mStart,
+        endDate: mEnd,
+        steps,
+      };
+    });
+
+  const summary =
+    typeof raw.summary === 'string' && raw.summary.trim().length > 0
+      ? raw.summary.trim().slice(0, 800)
+      : isFa
+        ? `پیشنهاد ساختاریافته شامل ${milestones.length} نقطه عطف آماده بررسی است.`
+        : `Proposed a tailored breakdown with ${milestones.length} milestone(s) ready for review.`;
+
+  return { summary, milestones };
+}
+
+

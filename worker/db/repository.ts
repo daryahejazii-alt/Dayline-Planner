@@ -104,7 +104,7 @@ const ENTITY_SCHEMAS = {
 
 const TRACKED_CONFLICT_FIELDS: Record<string, string[]> = {
   subtasks: ['title', 'done'],
-  plans: ['title', 'startDate', 'endDate', 'deadline'],
+  plans: ['title', 'startDate', 'endDate', 'deadline', 'status', 'sortOrder', 'archivedAt'],
   lifeAreas: ['title', 'color'],
   projects: ['title', 'status', 'deadline', 'priority'],
   tags: ['name', 'color', 'section'],

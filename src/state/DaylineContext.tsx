@@ -96,6 +96,7 @@ import { materializeRollingOccurrences } from '../core/recurrence';
 import { computeReorderedSortOrders, wouldCreateDependencyCycle } from '../core/planner';
 import { parseICSFileToEvents } from '../core/ics';
 import type { AdaptiveRescheduleChange, ScheduleProposalItem } from '../core/scheduler';
+import type { MasterPlanDraftGoal, ParentDateChangeAnalysis } from '../core/masterPlanner';
 import {
   signInWithGooglePopup,
   signOutFirebaseGoogle,
@@ -187,6 +188,11 @@ export interface QuickAddDefaults {
   bucket?: Task['bucket'];
   subpanel?: string | null;
   batchMode?: boolean;
+  moneyMode?: 'expense' | 'income' | 'transfer' | 'save';
+  moneyAccountId?: string;
+  moneyToAccountId?: string;
+  savingsGoalId?: string;
+  moneyCategory?: string;
 }
 
 export interface GooglePendingCreateState {
@@ -313,8 +319,14 @@ interface DaylineContextValue {
   deleteSubtask: (subtaskId: string) => void;
 
   // Plans & Projects & Tags & Seasons
-  createPlan: (input: Omit<Plan, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => Plan;
+  createPlan: (
+    input: Omit<Plan, 'id' | 'version' | 'updatedAt' | 'deletedAt' | 'status' | 'sortOrder' | 'archivedAt'> &
+      Partial<Pick<Plan, 'status' | 'sortOrder' | 'archivedAt'>>
+  ) => Plan;
   updatePlan: (id: string, patch: Partial<Plan>) => void;
+  reorderPlans: (orderedIds: string[]) => void;
+  commitMasterPlanBundle: (draft: MasterPlanDraftGoal, existingGoalId?: string | null) => Plan;
+  applyParentDateChangeWithReschedule: (analysis: ParentDateChangeAnalysis) => void;
   duplicatePlan: (id: string) => void;
   deletePlan: (id: string) => void;
   createProject: (input: Partial<Project> & { title: string }) => Project | null;
@@ -413,13 +425,19 @@ interface DaylineContextValue {
 
   // Money, Accounts, Subscriptions & Savings Goals
   addMoneyEntry: (entry: Omit<MoneyEntry, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
+  addMoneyEntriesBatch: (entries: Array<Omit<MoneyEntry, 'id' | 'version' | 'updatedAt' | 'deletedAt'>>) => number;
   updateMoneyEntry: (id: string, patch: Partial<MoneyEntry>) => void;
   duplicateMoneyEntry: (id: string) => void;
   deleteMoneyEntry: (id: string) => void;
   confirmScheduledMoneyEntry: (id: string) => void;
   updateMoneySettings: (patch: Partial<MoneySettings>) => void;
+  toggleMoneyPrivacy: () => void;
+  toggleNoSpendDay: (dateIso: string) => void;
   addBudgetCategory: (name: string, color: string, monthlyLimit?: number) => void;
-  updateBudgetCategory: (id: string, patch: { name?: string; color?: string; monthlyLimit?: number }) => void;
+  updateBudgetCategory: (
+    id: string,
+    patch: { name?: string; color?: string; monthlyLimit?: number; subcategories?: string[]; rolloverBalance?: number }
+  ) => void;
   deleteBudgetCategory: (id: string) => void;
 
   createFinancialAccount: (input: Omit<FinancialAccount, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
@@ -432,6 +450,7 @@ interface DaylineContextValue {
 
   createSavingsGoal: (input: Omit<SavingsGoal, 'id' | 'version' | 'updatedAt' | 'deletedAt'>) => void;
   updateSavingsGoal: (id: string, patch: Partial<SavingsGoal>) => void;
+  contributeToSavingsGoal: (goalId: string, amount: number, sourceAccountId?: string | null, note?: string) => void;
   deleteSavingsGoal: (id: string) => void;
 
   // Calendar Sync (ICS & Google Calendar)
@@ -1055,6 +1074,27 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       mounted = false;
     };
   }, []);
+
+  // PWA Web Share Target prefill support
+  useEffect(() => {
+    if (loading || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const sTitle = params.get('share_title')?.trim() ?? '';
+    const sText = params.get('share_text')?.trim() ?? '';
+    const sUrl = params.get('share_url')?.trim() ?? '';
+    if (sTitle || sText || sUrl) {
+      const combined = [sTitle, sText, sUrl].filter(Boolean).join(' ').trim();
+      if (combined) {
+        openQuickAddWithDefaults({ title: combined });
+      }
+      params.delete('share_title');
+      params.delete('share_text');
+      params.delete('share_url');
+      const cleaned = params.toString();
+      const nextUrl = `${window.location.pathname}${cleaned ? `?${cleaned}` : ''}${window.location.hash}`;
+      window.history.replaceState(window.history.state, '', nextUrl);
+    }
+  }, [loading, openQuickAddWithDefaults]);
 
   // PWA Web Share Target prefill support
   useEffect(() => {
@@ -2041,10 +2081,16 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
   // ---------- Plans, Projects, Tags, Seasons ----------
 
   const createPlan = useCallback(
-    (input: Omit<Plan, 'id' | 'version' | 'updatedAt' | 'deletedAt'>): Plan => {
+    (
+      input: Omit<Plan, 'id' | 'version' | 'updatedAt' | 'deletedAt' | 'status' | 'sortOrder' | 'archivedAt'> &
+        Partial<Pick<Plan, 'status' | 'sortOrder' | 'archivedAt'>>
+    ): Plan => {
       const nowIso = new Date().toISOString();
       const plan: Plan = {
         ...input,
+        status: input.status ?? 'active',
+        sortOrder: typeof input.sortOrder === 'number' ? input.sortOrder : Date.now() % 1_000_000,
+        archivedAt: input.archivedAt ?? null,
         id: `plan-${crypto.randomUUID()}`,
         version: 1,
         updatedAt: nowIso,
@@ -2075,6 +2121,323 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           return u;
         });
         return { next: { ...prev, plans }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const reorderPlans = useCallback(
+    (orderedIds: string[]) => {
+      if (orderedIds.length === 0) return;
+      mutateStore((prev, nowIso) => {
+        const orderMap = new Map<string, number>();
+        orderedIds.forEach((pid, idx) => orderMap.set(pid, (idx + 1) * 1000));
+        const muts: OutboxMutation[] = [];
+        const plans = prev.plans.map((p) => {
+          const nextOrder = orderMap.get(p.id);
+          if (nextOrder === undefined || nextOrder === p.sortOrder) return p;
+          const u = { ...p, sortOrder: nextOrder, version: p.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'plans', u.id, 'upsert', u, p.version, nowIso));
+          return u;
+        });
+        return muts.length > 0 ? { next: { ...prev, plans }, mutations: muts } : { next: prev, mutations: [] };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const commitMasterPlanBundle = useCallback(
+    (draft: MasterPlanDraftGoal, existingGoalId?: string | null): Plan => {
+      const nowIso = new Date().toISOString();
+      const targetGoalId = existingGoalId || draft.existingGoalId || `plan-${crypto.randomUUID()}`;
+      let savedGoal: Plan = {
+        id: targetGoalId,
+        level: 'yearly',
+        parentId: null,
+        title: draft.title.trim(),
+        description: draft.description.trim(),
+        goalIds: [],
+        startDate: draft.startDate,
+        endDate: draft.endDate >= draft.startDate ? draft.endDate : draft.startDate,
+        deadline: draft.deadline ?? draft.endDate,
+        calendarSystem: 'gregorian',
+        status: 'active',
+        sortOrder: 1000,
+        archivedAt: null,
+        version: 1,
+        updatedAt: nowIso,
+        deletedAt: null,
+      };
+
+      mutateStore((prev) => {
+        const calSys = prev.preferences.primaryCalendar;
+        const muts: OutboxMutation[] = [];
+        const nextPlans = [...prev.plans];
+        const nextTasks = [...prev.tasks];
+        const existingPlanIdx = nextPlans.findIndex((p) => p.id === targetGoalId && !p.deletedAt);
+
+        if (existingPlanIdx >= 0) {
+          const prevGoal = nextPlans[existingPlanIdx];
+          savedGoal = {
+            ...prevGoal,
+            title: draft.title.trim(),
+            description: draft.description.trim(),
+            startDate: draft.startDate,
+            endDate: draft.endDate >= draft.startDate ? draft.endDate : draft.startDate,
+            deadline: draft.deadline ?? prevGoal.deadline ?? draft.endDate,
+            version: prevGoal.version + 1,
+            updatedAt: nowIso,
+          };
+          nextPlans[existingPlanIdx] = savedGoal;
+          muts.push(makeMutation(prev.deviceId, 'plans', savedGoal.id, 'upsert', savedGoal, prevGoal.version, nowIso));
+        } else {
+          const maxGoalOrder = nextPlans
+            .filter((p) => !p.deletedAt && p.level === 'yearly')
+            .reduce((m, p) => Math.max(m, p.sortOrder ?? 0), 0);
+          savedGoal = { ...savedGoal, calendarSystem: calSys, sortOrder: maxGoalOrder + 1000 };
+          nextPlans.push(savedGoal);
+          muts.push(makeMutation(prev.deviceId, 'plans', savedGoal.id, 'upsert', savedGoal, 0, nowIso));
+        }
+
+        const createOrUpdateTask = (
+          tk: MasterPlanDraftGoal['directTasks'][number],
+          parentPlanId: string,
+          orderIdx: number
+        ) => {
+          if (!tk.accepted || !tk.title.trim()) return;
+          if (tk.existingTaskId) {
+            const tIdx = nextTasks.findIndex((x) => x.id === tk.existingTaskId && !x.deletedAt);
+            if (tIdx >= 0) {
+              const cur = nextTasks[tIdx];
+              const upd: Task = {
+                ...cur,
+                title: tk.title.trim(),
+                notes: tk.description ?? cur.notes,
+                scheduledDate: tk.scheduledDate,
+                deadline: tk.dueDate,
+                estimatedMinutes: tk.estimatedMinutes,
+                priority: tk.priority,
+                planId: parentPlanId,
+                version: cur.version + 1,
+                updatedAt: nowIso,
+              };
+              nextTasks[tIdx] = upd;
+              muts.push(makeMutation(prev.deviceId, 'tasks', upd.id, 'upsert', upd, cur.version, nowIso));
+              return;
+            }
+          }
+          const created: Task = {
+            id: `task-${crypto.randomUUID()}`,
+            title: tk.title.trim(),
+            scheduledDate: tk.scheduledDate,
+            deadline: tk.dueDate,
+            planId: parentPlanId,
+            startTime: null,
+            endTime: null,
+            estimatedMinutes: tk.estimatedMinutes || 30,
+            actualMinutes: 0,
+            priority: tk.priority ?? 'medium',
+            isImportant: tk.priority === 'high' || tk.priority === 'urgent',
+            isUrgent: tk.priority === 'urgent',
+            isMainThree: false,
+            projectId: null,
+            notes: tk.description ?? '',
+            status: 'pending',
+            kind: 'task',
+            bucket: 'active',
+            isHardDeadline: false,
+            blockedByIds: [],
+            links: [],
+            attachments: [],
+            postponeCount: 0,
+            scheduleHistory: [],
+            calendarEventId: null,
+            seriesId: null,
+            occurrenceDate: null,
+            reminderTime: null,
+            protected: false,
+            sortOrder: (orderIdx + 1) * 1000,
+            tagIds: [],
+            archivedAt: null,
+            version: 1,
+            updatedAt: nowIso,
+            deletedAt: null,
+          };
+          nextTasks.push(created);
+          muts.push(makeMutation(prev.deviceId, 'tasks', created.id, 'upsert', created, 0, nowIso));
+        };
+
+        const createOrUpdateStep = (
+          st: MasterPlanDraftGoal['directSteps'][number],
+          parentId: string,
+          orderIdx: number
+        ) => {
+          if (!st.accepted || !st.title.trim()) return;
+          let stepId = st.existingPlanId || `plan-${crypto.randomUUID()}`;
+          const existingStepIdx = st.existingPlanId
+            ? nextPlans.findIndex((p) => p.id === st.existingPlanId && !p.deletedAt)
+            : -1;
+          if (existingStepIdx >= 0) {
+            const cur = nextPlans[existingStepIdx];
+            const upd: Plan = {
+              ...cur,
+              parentId,
+              title: st.title.trim(),
+              description: st.description ?? cur.description,
+              startDate: st.startDate,
+              endDate: st.endDate >= st.startDate ? st.endDate : st.startDate,
+              deadline: st.dueDate ?? st.endDate,
+              sortOrder: (orderIdx + 1) * 1000,
+              version: cur.version + 1,
+              updatedAt: nowIso,
+            };
+            nextPlans[existingStepIdx] = upd;
+            stepId = upd.id;
+            muts.push(makeMutation(prev.deviceId, 'plans', upd.id, 'upsert', upd, cur.version, nowIso));
+          } else {
+            const created: Plan = {
+              id: stepId,
+              level: 'weekly',
+              parentId,
+              title: st.title.trim(),
+              description: st.description ?? '',
+              goalIds: [],
+              startDate: st.startDate,
+              endDate: st.endDate >= st.startDate ? st.endDate : st.startDate,
+              deadline: st.dueDate ?? st.endDate,
+              calendarSystem: calSys,
+              status: 'active',
+              sortOrder: (orderIdx + 1) * 1000,
+              archivedAt: null,
+              version: 1,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            nextPlans.push(created);
+            muts.push(makeMutation(prev.deviceId, 'plans', created.id, 'upsert', created, 0, nowIso));
+          }
+          st.tasks.forEach((tk, tIdx) => createOrUpdateTask(tk, stepId, tIdx));
+        };
+
+        draft.milestones.forEach((ms, mIdx) => {
+          if (!ms.accepted || !ms.title.trim()) return;
+          let msId = ms.existingPlanId || `plan-${crypto.randomUUID()}`;
+          const existingMsIdx = ms.existingPlanId
+            ? nextPlans.findIndex((p) => p.id === ms.existingPlanId && !p.deletedAt)
+            : -1;
+          if (existingMsIdx >= 0) {
+            const cur = nextPlans[existingMsIdx];
+            const upd: Plan = {
+              ...cur,
+              parentId: savedGoal.id,
+              title: ms.title.trim(),
+              description: ms.description ?? cur.description,
+              startDate: ms.startDate,
+              endDate: ms.endDate >= ms.startDate ? ms.endDate : ms.startDate,
+              deadline: ms.dueDate ?? ms.endDate,
+              sortOrder: (mIdx + 1) * 1000,
+              version: cur.version + 1,
+              updatedAt: nowIso,
+            };
+            nextPlans[existingMsIdx] = upd;
+            msId = upd.id;
+            muts.push(makeMutation(prev.deviceId, 'plans', upd.id, 'upsert', upd, cur.version, nowIso));
+          } else {
+            const created: Plan = {
+              id: msId,
+              level: 'monthly',
+              parentId: savedGoal.id,
+              title: ms.title.trim(),
+              description: ms.description ?? '',
+              goalIds: [],
+              startDate: ms.startDate,
+              endDate: ms.endDate >= ms.startDate ? ms.endDate : ms.startDate,
+              deadline: ms.dueDate ?? ms.endDate,
+              calendarSystem: calSys,
+              status: 'active',
+              sortOrder: (mIdx + 1) * 1000,
+              archivedAt: null,
+              version: 1,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            nextPlans.push(created);
+            muts.push(makeMutation(prev.deviceId, 'plans', created.id, 'upsert', created, 0, nowIso));
+          }
+          ms.steps.forEach((st, sIdx) => createOrUpdateStep(st, msId, sIdx));
+          ms.directTasks.forEach((tk, tIdx) => createOrUpdateTask(tk, msId, tIdx));
+        });
+
+        draft.directSteps.forEach((st, sIdx) => createOrUpdateStep(st, savedGoal.id, sIdx));
+        draft.directTasks.forEach((tk, tIdx) => createOrUpdateTask(tk, savedGoal.id, tIdx));
+
+        const tr = getTranslations(prev.preferences.language).context;
+        return {
+          next: { ...prev, plans: nextPlans, tasks: nextTasks },
+          mutations: muts,
+          toastText: tr.planAdded(savedGoal.title),
+          undoable: true,
+        };
+      });
+
+      return savedGoal;
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const applyParentDateChangeWithReschedule = useCallback(
+    (analysis: ParentDateChangeAnalysis) => {
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const planPatchMap = new Map<string, { startDate: string; endDate: string; deadline: string | null }>();
+        planPatchMap.set(analysis.parentPlan.id, {
+          startDate: analysis.newStartDate,
+          endDate: analysis.newEndDate,
+          deadline: analysis.newDeadline,
+        });
+        for (const ap of analysis.affectedPlans) {
+          if (ap.selected) {
+            planPatchMap.set(ap.planId, {
+              startDate: ap.suggestedStartDate,
+              endDate: ap.suggestedEndDate,
+              deadline: ap.suggestedDeadline,
+            });
+          }
+        }
+
+        const taskPatchMap = new Map<string, { scheduledDate: string | null; deadline: string | null }>();
+        for (const at of analysis.affectedPendingTasks) {
+          if (at.selected) {
+            taskPatchMap.set(at.taskId, {
+              scheduledDate: at.suggestedScheduledDate,
+              deadline: at.suggestedDeadline,
+            });
+          }
+        }
+
+        const plans = prev.plans.map((p) => {
+          const patch = planPatchMap.get(p.id);
+          if (!patch) return p;
+          const u = { ...p, ...patch, version: p.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'plans', u.id, 'upsert', u, p.version, nowIso));
+          return u;
+        });
+
+        const tasks = prev.tasks.map((t) => {
+          const patch = taskPatchMap.get(t.id);
+          // Safety invariant: never reschedule completed tasks
+          if (!patch || t.status === 'done') return t;
+          const u = { ...t, ...patch, version: t.version + 1, updatedAt: nowIso };
+          muts.push(makeMutation(prev.deviceId, 'tasks', u.id, 'upsert', u, t.version, nowIso));
+          return u;
+        });
+
+        return {
+          next: { ...prev, plans, tasks },
+          mutations: muts,
+          toastText: prev.preferences.language === 'fa' ? 'تاریخ‌ها با موفقیت به‌روزرسانی شدند.' : 'Dates updated.',
+          undoable: true,
+        };
       });
     },
     [mutateStore, makeMutation]
@@ -4182,8 +4545,83 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
     [mutateStore, makeMutation]
   );
 
+  const addMoneyEntriesBatch = useCallback(
+    (entries: Array<Omit<MoneyEntry, 'id' | 'version' | 'updatedAt' | 'deletedAt'>>): number => {
+      if (entries.length === 0) return 0;
+      mutateStore((prev, nowIso) => {
+        const items: MoneyEntry[] = entries.map((entry) => ({
+          ...entry,
+          id: `mon-${crypto.randomUUID()}`,
+          amount: Math.round(entry.amount * 100) / 100,
+          version: 1,
+          updatedAt: nowIso,
+          deletedAt: null,
+        }));
+        const muts = items.map((item) =>
+          makeMutation(prev.deviceId, 'moneyEntries', item.id, 'upsert', item, 0, nowIso)
+        );
+        return {
+          next: { ...prev, moneyEntries: [...items, ...prev.moneyEntries] },
+          mutations: muts,
+          toastText:
+            prev.preferences.language === 'fa'
+              ? `${items.length} تراکنش وارد شد.`
+              : `Imported ${items.length} transactions.`,
+        };
+      });
+      return entries.length;
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const toggleMoneyPrivacy = useCallback(() => {
+    mutateStore((prev, nowIso) => {
+      const current = prev.moneySettings.privacy ?? {
+        enabled: false,
+        hideBalances: true,
+        hideAmounts: true,
+        hideChartValues: true,
+      };
+      const nextSettings: MoneySettings = {
+        ...prev.moneySettings,
+        privacy: { ...current, enabled: !current.enabled },
+      };
+      return {
+        next: { ...prev, moneySettings: nextSettings },
+        mutations: [makeMutation(prev.deviceId, 'moneySettings', 'singleton', 'upsert', nextSettings, 1, nowIso)],
+      };
+    });
+  }, [mutateStore, makeMutation]);
+
+  const toggleNoSpendDay = useCallback(
+    (dateIso: string) => {
+      mutateStore((prev, nowIso) => {
+        const planning = prev.moneySettings.planningItems ?? {
+          wishlist: [],
+          debts: [],
+          noSpendDates: [],
+        };
+        const existing = planning.noSpendDates ?? [];
+        const has = existing.includes(dateIso);
+        const nextDates = has ? existing.filter((d) => d !== dateIso) : [...existing, dateIso].sort();
+        const nextSettings: MoneySettings = {
+          ...prev.moneySettings,
+          planningItems: { ...planning, noSpendDates: nextDates },
+        };
+        return {
+          next: { ...prev, moneySettings: nextSettings },
+          mutations: [makeMutation(prev.deviceId, 'moneySettings', 'singleton', 'upsert', nextSettings, 1, nowIso)],
+        };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
   const updateBudgetCategory = useCallback(
-    (id: string, patch: { name?: string; color?: string; monthlyLimit?: number }) => {
+    (
+      id: string,
+      patch: { name?: string; color?: string; monthlyLimit?: number; subcategories?: string[]; rolloverBalance?: number }
+    ) => {
       mutateStore((prev, nowIso) => {
         const nextSettings: MoneySettings = {
           ...prev.moneySettings,
@@ -4346,6 +4784,66 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
           return u;
         });
         return { next: { ...prev, savingsGoals }, mutations: muts };
+      });
+    },
+    [mutateStore, makeMutation]
+  );
+
+  const contributeToSavingsGoal = useCallback(
+    (goalId: string, amount: number, sourceAccountId?: string | null, note?: string) => {
+      const safeAmt = Math.round(Math.max(0, amount) * 100) / 100;
+      if (safeAmt <= 0) return;
+      mutateStore((prev, nowIso) => {
+        const muts: OutboxMutation[] = [];
+        const targetGoal = prev.savingsGoals.find((g) => g.id === goalId && !g.deletedAt);
+        if (!targetGoal) return { next: prev };
+
+        const savingsGoals = prev.savingsGoals.map((g) => {
+          if (g.id !== goalId) return g;
+          const u: SavingsGoal = {
+            ...g,
+            currentAmount: Math.round((g.currentAmount + safeAmt) * 100) / 100,
+            version: g.version + 1,
+            updatedAt: nowIso,
+          };
+          muts.push(makeMutation(prev.deviceId, 'savingsGoals', u.id, 'upsert', u, g.version, nowIso));
+          return u;
+        });
+
+        let moneyEntries = prev.moneyEntries;
+        // If user moves money from a source account into a distinct destination savings account, record a transfer (does not alter total assets or inflate expenses)
+        if (sourceAccountId && targetGoal.accountId && sourceAccountId !== targetGoal.accountId) {
+          const transferEntry: MoneyEntry = {
+            id: `mon-${crypto.randomUUID()}`,
+            kind: 'transfer',
+            title: note?.trim() || targetGoal.title,
+            amount: safeAmt,
+            currency: targetGoal.currency,
+            category: 'Savings',
+            date: todayIso(),
+            dueDate: null,
+            confirmed: true,
+            accountId: sourceAccountId,
+            toAccountId: targetGoal.accountId,
+            projectId: targetGoal.projectId ?? null,
+            savingsGoalId: targetGoal.id,
+            tagIds: [],
+            receiptDataUrl: null,
+            receiptName: null,
+            recurringMonthly: false,
+            version: 1,
+            updatedAt: nowIso,
+            deletedAt: null,
+          };
+          moneyEntries = [transferEntry, ...prev.moneyEntries];
+          muts.push(makeMutation(prev.deviceId, 'moneyEntries', transferEntry.id, 'upsert', transferEntry, 0, nowIso));
+        }
+
+        return {
+          next: { ...prev, savingsGoals, moneyEntries },
+          mutations: muts,
+          toastText: prev.preferences.language === 'fa' ? 'به هدف پس‌انداز اضافه شد.' : 'Saved toward goal.',
+        };
       });
     },
     [mutateStore, makeMutation]
@@ -5874,6 +6372,9 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       deleteSubtask,
       createPlan,
       updatePlan,
+      reorderPlans,
+      commitMasterPlanBundle,
+      applyParentDateChangeWithReschedule,
       duplicatePlan,
       deletePlan,
       createProject,
@@ -5941,11 +6442,14 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       duplicateReusableList,
       promoteListItemToTask,
       addMoneyEntry,
+      addMoneyEntriesBatch,
       updateMoneyEntry,
       duplicateMoneyEntry,
       deleteMoneyEntry,
       confirmScheduledMoneyEntry,
       updateMoneySettings,
+      toggleMoneyPrivacy,
+      toggleNoSpendDay,
       addBudgetCategory,
       updateBudgetCategory,
       deleteBudgetCategory,
@@ -5957,6 +6461,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       deleteSubscription,
       createSavingsGoal,
       updateSavingsGoal,
+      contributeToSavingsGoal,
       deleteSavingsGoal,
       importIcsEvents,
       importGoogleCalendarEvents,
@@ -6083,6 +6588,9 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       deleteSubtask,
       createPlan,
       updatePlan,
+      reorderPlans,
+      commitMasterPlanBundle,
+      applyParentDateChangeWithReschedule,
       duplicatePlan,
       deletePlan,
       createProject,
@@ -6150,11 +6658,14 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       duplicateReusableList,
       promoteListItemToTask,
       addMoneyEntry,
+      addMoneyEntriesBatch,
       updateMoneyEntry,
       duplicateMoneyEntry,
       deleteMoneyEntry,
       confirmScheduledMoneyEntry,
       updateMoneySettings,
+      toggleMoneyPrivacy,
+      toggleNoSpendDay,
       addBudgetCategory,
       updateBudgetCategory,
       deleteBudgetCategory,
@@ -6166,6 +6677,7 @@ export function DaylineProvider({ children }: { children: React.ReactNode }) {
       deleteSubscription,
       createSavingsGoal,
       updateSavingsGoal,
+      contributeToSavingsGoal,
       deleteSavingsGoal,
       importIcsEvents,
       importGoogleCalendarEvents,
